@@ -82,6 +82,16 @@ jobs:
             fi
           fi
 
+          if [ "$RUN_MODE" = "all" ] || [ "$RUN_MODE" = "price_pos" ]; then
+            echo ">>> [1c] 扫描个人买卖规则（2019排位<10%+当日跌>=5%可买入清单、1万整手、基金+5%/+10%止盈）..."
+            mkdir -p reports
+            python stock_predictor.py --my-rules --global-scope mine --price-start "$PRICE_START" --rules-md reports/每日可买清单_最新.md --rules-html 每日可买清单.html $PUSH_ARGS || true
+            if [ -f reports/每日可买清单_最新.md ]; then
+              cat reports/每日可买清单_最新.md >> "$GITHUB_STEP_SUMMARY"
+              echo "" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          fi
+
           if [ "$RUN_MODE" = "all" ] || [ "$RUN_MODE" = "dip" ]; then
             echo ">>> [2] 运行避雷扫描 + 估值体检..."
             {
@@ -100,16 +110,16 @@ jobs:
               cat dip_summary.txt >> "$GITHUB_STEP_SUMMARY"
             fi
           fi
-      - name: 自动把今日最新 6 年股价频率表提交回仓库（打开 GitHub 即可一目了然）
+      - name: 自动把今日最新 6 年股价频率表与每日可买清单提交回仓库（打开 GitHub 即可一目了然）
         if: github.event.inputs.mode != 'dip'
         continue-on-error: true
         run: |
-          if [ -f reports/6年股价频率表_最新.md ]; then
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add reports/6年股价频率表_最新.md
-            git diff --cached --quiet || (git commit -m "chore: daily 6y price frequency table [skip ci]" && git push)
-          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          for f in reports/6年股价频率表_最新.md reports/每日可买清单_最新.md; do
+            [ -f "$f" ] && git add "$f"
+          done
+          git diff --cached --quiet || (git commit -m "chore: daily 6y freq & buyable watchlist [skip ci]" && git push)
       - name: 上传指针大图与每日信号 HTML（Actions 页面可直接下载打开）
         uses: actions/upload-artifact@v4
         with:
@@ -117,6 +127,7 @@ jobs:
           path: |
             *_2026_股价历史排位指针.html
             *_6年股价频率表.html
+            每日可买清单.html
             每日信号_*.html
-            reports/6年股价频率表_最新.md
+            reports/*.md
           if-no-files-found: ignore

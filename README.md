@@ -4,7 +4,7 @@
 [![GUI](https://img.shields.io/badge/GUI-PySide6-41cd52)](https://doc.qt.io/qtforpython/)
 [![License](https://img.shields.io/badge/License-All%20Rights%20Reserved-red.svg)](LICENSE)
 
-> 📊 **[每日最新看板直达：近6年自选股价出现频率表（基于已算好基线，每日增量匹配现价）](reports/6年股价频率表_最新.md)** · 每周一行情日自动更新推送（[Actions 一键手动触发](../../actions)）
+> 🎯 **[每日最新可买清单：满足<10%且跌5%的股票、低位候补触发价与基金止盈](reports/每日可买清单_最新.md)** ｜ 📊 **[近6年自选股价出现频率表](reports/6年股价频率表_最新.md)** · 每周一行情日自动更新推送（[Actions 一键手动触发](../../actions)）
 
 > ⚠️ **免责声明 / 红线（务必先读）**
 > - 本项目**仅供交流与学习，不构成任何投资建议，也绝不荐股**；作者与本产品**不承担任何法律责任与风险**，据此交易盈亏自负。

@@ -1400,3 +1400,65 @@ def test_kalman_kelly_agent_desk_and_math_backtest(tmp_path, monkeypatch):
             assert len(mres["strategies"]) == 5
     finally:
         srv.stop()
+
+
+def test_my_trading_rules_buy_sell_funds_and_web(tmp_path, monkeypatch):
+    """验证个人买卖规则：2019排位<10%+跌>=5%每日可买清单、1万整手5元佣金、<10%候补触发价、基金1500/2500(+5%/+10%止盈)及 /my_rules 接口。"""
+    csv_dir = tmp_path / "每只股票一个文件" / "前复权"
+    csv_dir.mkdir(parents=True)
+    dates = pd.date_range("2020-01-02", periods=10, freq="B")
+    # 000001 (rank 0%, down -6% today -> buy_now); 000002 (rank 0%, flat 0% today -> watch_lt10)
+    for code, nm, cl_arr in [
+        ("000001", "极低暴跌股", [10.0, 11.0, 12.0, 13.0, 14.0, 15.0, 16.0, 17.0, 18.0, 20.0]),
+        ("000002", "极低候补股", [10.0, 11.0, 12.0, 13.0, 14.0, 15.0, 16.0, 17.0, 18.0, 20.0]),
+    ]:
+        pd.DataFrame({
+            "日期": list(dates.strftime("%Y-%m-%d")), "代码": code, "名称": nm,
+            "收盘价": cl_arr, "退市时间": ["-"] * 10,
+        }).to_csv(csv_dir / f"{code}.csv", index=False, encoding="utf-8-sig")
+
+    monkeypatch.setenv("STOCK_LOCAL_DATA_ROOT", str(tmp_path))
+    monkeypatch.setattr(s, "UPDATED_DATA_ROOT", str(tmp_path))
+    rules_file = str(tmp_path / "my_trading_rules.json")
+    monkeypatch.setattr(s, "MY_RULES_FILE", rules_file)
+    monkeypatch.setattr(s.StockDataFetcher, "fetch_realtime_batch", staticmethod(
+        lambda codes, include_indices=False: {
+            "quotes": {
+                "000001": {"code": "000001", "name": "极低暴跌股", "price": 9.40, "pct": -6.0, "received_at": "2026-12-07 14:45"},
+                "000002": {"code": "000002", "name": "极低候补股", "price": 9.90, "pct": -1.0, "received_at": "2026-12-07 14:45"},
+            }
+        }
+    ))
+
+    # Add funds (one +6% -> CAN_SELL_5, one +11% -> MUST_SELL_10) + one stock lot
+    s.update_my_rules_state({"action": "upsert_fund", "code": "000001F", "name": "一般基", "tier": "general", "invested": 1000, "cost_nav": 1.0, "cur_nav": 1.06, "held_7d_plus": True})
+    s.update_my_rules_state({"action": "upsert_fund", "code": "000002F", "name": "大涨基", "tier": "bull", "invested": 2000, "cost_nav": 1.0, "cur_nav": 1.11, "held_7d_plus": True})
+    s.update_my_rules_state({"action": "add_stock_lot", "code": "000001", "name": "极低暴跌股", "buy_price": 9.0, "shares": 1100, "buy_date": "2026-12-01"})
+
+    rep = s.evaluate_my_trading_rules(codes=["000001", "000002"], use_live=True, include_market_guard=False)
+    assert len(rep["buy_now"]) == 1 and rep["buy_now"][0]["code"] == "000001"
+    # 9.40 * 1100 = 10,340 (closest 100-share lot to 10,000)
+    assert rep["buy_now"][0]["shares_1w"] == 1100
+    assert len(rep["watch_lt10"]) == 1 and rep["watch_lt10"][0]["code"] == "000002"
+    # prev = 9.90 / 0.99 = 10.0 -> -5% trigger price = 9.50
+    assert rep["watch_lt10"][0]["trigger_5pct_price"] == 9.50
+
+    flags = {f["code"]: f for f in rep["fund_alerts"]}
+    assert flags["000001F"]["remaining_yuan"] == 500.0 and flags["000001F"]["sell_flag"] == "CAN_SELL_5"
+    assert flags["000002F"]["remaining_yuan"] == 500.0 and flags["000002F"]["sell_flag"] == "MUST_SELL_10"
+    assert len(rep["sell_stocks"]) == 1 and rep["sell_stocks"][0]["can_sell_t1"] is True
+
+    md = s.format_my_rules_markdown(rep)
+    assert "000001 极低暴跌股" in md and "000002 极低候补股" in md and "必须抛" in md
+
+    svc = s.AutoAnalysisService(codes=["000001", "000002"], interval_sec=60.0)
+    srv = s.MobileWebServer(svc, host="127.0.0.1", port=0)
+    srv.start(background=True)
+    try:
+        import urllib.request
+        base = f"http://127.0.0.1:{srv.port}"
+        with urllib.request.urlopen(base + "/my_rules", timeout=10) as resp:
+            rhtml = resp.read().decode("utf-8")
+            assert "我的每日可买清单与基金止盈提醒" in rhtml and "极低暴跌股" in rhtml
+    finally:
+        srv.stop()
