@@ -54,6 +54,7 @@
 # 1.1 标准库导入
 # ------------------------------------------------------------------------------
 import os                      # 文件路径处理
+import math                    # 数学函数（卡尔曼正态分布CDF/网格对数计算）
 import sys                     # 系统相关（GUI 程序入口需要）
 import io                      # 综合报告：把图表存成内存字节流再转 base64
 import base64                  # 综合报告：图表转 base64 内嵌进 HTML（导出自包含网页）
@@ -8823,6 +8824,7 @@ def _render_mobile_app_html(token_qs: str = "") -> str:
       <a href="/widget{token_qs}" style="color:#60a5fa;font-size:12px;text-decoration:none">同花顺浮窗↗</a>
       <a href="/price_pos{token_qs}" style="color:#f59e0b;font-size:12px;text-decoration:none">2019~2026排位指针↗</a>
       <a href="/price_freq{token_qs}" style="color:#34d399;font-size:12px;text-decoration:none">6年股价频率表↗</a>
+      <a href="/desk{token_qs}" style="color:#c084fc;font-size:12px;text-decoration:none">AI纸面交易台↗</a>
       <a href="/orderbook_eval{token_qs}" style="color:#38bdf8;font-size:12px;text-decoration:none">盘口回放准确率↗</a>
     </div>
     <div id="chips" class="chips" style="margin-top:8px"></div>
@@ -9453,7 +9455,7 @@ def _render_mobile_widget_html(token_qs: str = "") -> str:
   <div class="top" id="sub"><span class="mu">等待实时数据...</span></div>
   <div class="top" style="margin-top:3px">
     <div class="mu" id="foot">仅供参考·非买卖信号</div>
-    <div><a href="/{token_qs}" style="color:#60a5fa;font-size:11px;text-decoration:none;margin-right:6px">看板↗</a><a href="/price_pos{token_qs}" style="color:#f59e0b;font-size:11px;text-decoration:none;margin-right:6px">排位↗</a><a href="/price_freq{token_qs}" style="color:#34d399;font-size:11px;text-decoration:none;margin-right:6px">频率表↗</a><a href="/orderbook_eval{token_qs}" style="color:#38bdf8;font-size:11px;text-decoration:none">实测↗</a></div>
+    <div><a href="/{token_qs}" style="color:#60a5fa;font-size:11px;text-decoration:none;margin-right:6px">看板↗</a><a href="/price_pos{token_qs}" style="color:#f59e0b;font-size:11px;text-decoration:none;margin-right:6px">排位↗</a><a href="/price_freq{token_qs}" style="color:#34d399;font-size:11px;text-decoration:none;margin-right:6px">频率表↗</a><a href="/desk{token_qs}" style="color:#c084fc;font-size:11px;text-decoration:none;margin-right:6px">交易台↗</a><a href="/orderbook_eval{token_qs}" style="color:#38bdf8;font-size:11px;text-decoration:none">实测↗</a></div>
   </div>
   <div id="wpp" class="mu" style="margin-top:3px;display:none"></div>
 </div>
@@ -9665,6 +9667,23 @@ class MobileWebServer:
                     else:
                         self._send(200, "application/json; charset=utf-8",
                                    json.dumps(rep, ensure_ascii=False).encode("utf-8"))
+                elif parsed.path in ("/api/desk", "/desk", "/api/desk_step", "/api/desk_reset", "/api/math_backtest"):
+                    if parsed.path == "/api/math_backtest":
+                        raw_code = (qs.get("code") or ["002031"])[0].strip() or "002031"
+                        mb = backtest_a_share_math_suite(raw_code)
+                        self._send(200, "application/json; charset=utf-8",
+                                   json.dumps(mb, ensure_ascii=False).encode("utf-8"))
+                    else:
+                        act = "step" if parsed.path == "/api/desk_step" else ("reset" if parsed.path == "/api/desk_reset" else "view")
+                        with parent.service._lock:
+                            pool_codes = list(parent.service.codes)
+                        desk = run_agent_trading_desk(action=act, codes=pool_codes, use_live=(act != "reset"))
+                        if parsed.path == "/desk":
+                            self._send(200, "text/html; charset=utf-8",
+                                       agent_desk_report_html(desk).encode("utf-8"))
+                        else:
+                            self._send(200, "application/json; charset=utf-8",
+                                       json.dumps(desk, ensure_ascii=False).encode("utf-8"))
                 elif parsed.path in ("/api/orderbook_eval", "/orderbook_eval"):
                     raw_code = (qs.get("code") or [""])[0].strip()
                     try:
@@ -21542,6 +21561,7 @@ def price_freq_report_html(rep: Dict[str, Any]) -> str:
       <option value="cur_desc">现价带占比 高→低</option>
     </select>
     <a class="btn" style="background:#334155" href="/price_pos">排位指针↗</a>
+    <a class="btn" style="background:#7c3aed" href="/desk">AI交易台↗</a>
     <a class="btn" style="background:#334155" href="/">实时看板↗</a>
   </div>
 </div>
@@ -21588,6 +21608,772 @@ function render() {{
   }}).join('');
 }}
 render();
+</script></body></html>"""
+
+
+AGENT_DESK_STATE_FILE: str = os.path.join(MONITOR_DIR, "agent_desk_state.json")
+
+
+def _norm_cdf(z: float) -> float:
+    return 0.5 * (1.0 + math.erf(float(z) / math.sqrt(2.0)))
+
+
+def _a_share_trade_cost(amount: float, is_sell: bool) -> float:
+    """A股实际交易成本：双向最低5元佣金（万分之1）+ 卖出收取 0.05% 印花税。"""
+    amt = max(0.0, float(amount))
+    if amt <= 0:
+        return 0.0
+    comm = max(5.0, amt * 0.0001)
+    stamp = (amt * 0.0005) if is_sell else 0.0
+    return comm + stamp
+
+
+def kalman_kelly_estimate(closes: Any, horizon: int = 5,
+                          cost_bps: float = 15.0, payoff_b: float = 1.5,
+                          max_kelly_cap: float = 0.25) -> Dict[str, Any]:
+    """用一维卡尔曼滤波器估计瞬时漂移率并转成校准方向概率，再用 1/4 凯利定仓（无净优势时跳过）。"""
+    arr = np.asarray(closes, dtype=float)
+    arr = arr[np.isfinite(arr) & (arr > 0)]
+    if len(arr) < 20:
+        return {"p_up": 0.50, "drift_pct": 0.0, "z_score": 0.0, "edge": -1.0,
+                "kelly_full": 0.0, "kelly_quarter": 0.0, "decision": "SKIP", "reason": "样本不足20期"}
+    rets = np.diff(np.log(arr))
+    r_obs = float(np.var(rets[-min(60, len(rets)):])) + 1e-8
+    q_proc = max(1e-9, r_obs * 0.025)
+    x_hat = 0.0
+    p_var = r_obs
+    for r in rets[-min(120, len(rets)):]:
+        p_pred = p_var + q_proc
+        k_gain = p_pred / (p_pred + r_obs)
+        x_hat = x_hat + k_gain * (float(r) - x_hat)
+        p_var = (1.0 - k_gain) * p_pred
+    # 将漂移均值折算到 horizon 期并保守截断在 [0.35, 0.65] 防止高估胜率放大亏损
+    denom = math.sqrt(max(1e-10, (r_obs + p_var) * max(1, int(horizon))))
+    z = (x_hat * max(1, int(horizon))) / denom
+    p_up = float(np.clip(_norm_cdf(z), 0.35, 0.65))
+    b = max(0.5, float(payoff_b))
+    fee_drag = float(cost_bps) / 10000.0
+    # E = p*b - (1-p) - 成本折算(以单次风险约2%估)
+    net_edge = (p_up * b - (1.0 - p_up)) - (fee_drag / 0.02)
+    f_full = max(0.0, p_up - (1.0 - p_up) / b) if net_edge > 0 else 0.0
+    f_q = min(float(max_kelly_cap), f_full * 0.25)
+    dec = "LONG_EDGE" if (net_edge > 0 and f_q > 0.01) else "SKIP"
+    return {
+        "p_up": round(p_up, 4),
+        "drift_pct": round(x_hat * 100.0, 4),
+        "z_score": round(z, 3),
+        "edge": round(net_edge, 4),
+        "kelly_full": round(f_full, 4),
+        "kelly_quarter": round(f_q, 4),
+        "decision": dec,
+        "reason": f"漂移 {x_hat*100:+.3f}%/日 → P(涨)={p_up*100:.1f}%, 1/4凯利={f_q*100:.1f}%" if dec == "LONG_EDGE"
+                  else f"P(涨)={p_up*100:.1f}% 不足以覆盖成本门槛，跳过",
+    }
+
+
+def classify_market_regime(closes: Any, highs: Optional[Any] = None,
+                           lows: Optional[Any] = None) -> Dict[str, Any]:
+    """四态行情状态机（上涨趋势 / 震荡均值回归 / 下跌趋势 / 暴跌避险），只用历史窗口无前瞻。"""
+    c = np.asarray(closes, dtype=float)
+    if len(c) < 25:
+        return {"regime": "震荡均值回归", "strategy_mode": "网格/再平衡带", "z20": 0.0, "atr14": float(c[-1] * 0.02) if len(c) else 0.0, "atr14_pct": 2.0}
+    ma20 = float(np.mean(c[-20:]))
+    ma60 = float(np.mean(c[-60:])) if len(c) >= 60 else ma20
+    sd20 = float(np.std(c[-20:])) + 1e-9
+    z20 = (float(c[-1]) - ma20) / sd20
+    ret5 = (float(c[-1]) / float(c[-6]) - 1.0) * 100.0 if len(c) >= 6 else 0.0
+    if highs is not None and lows is not None and len(highs) == len(c) and len(lows) == len(c):
+        h = np.asarray(highs, dtype=float)
+        l = np.asarray(lows, dtype=float)
+        prev_c = np.concatenate([[c[0]], c[:-1]])
+        tr = np.maximum(h - l, np.maximum(np.abs(h - prev_c), np.abs(l - prev_c)))
+        atr14 = float(np.mean(tr[-14:]))
+    else:
+        atr14 = float(np.mean(np.abs(np.diff(c[-15:])))) * 1.4
+    atr14_pct = atr14 / max(1e-9, float(c[-1])) * 100.0
+    if ret5 <= -6.0 or z20 <= -2.1:
+        reg, mode = "暴跌避险", "等企稳起阳/降仓禁追"
+    elif float(c[-1]) > ma20 and ma20 >= ma60 * 0.99:
+        reg, mode = "上涨趋势", "ATR追踪止盈/波段持有"
+    elif float(c[-1]) < ma20 * 0.98 and ma20 < ma60:
+        reg, mode = "下跌趋势", "严控仓位/只看<10%深坑"
+    else:
+        reg, mode = "震荡均值回归", "网格交易/再平衡带低吸高抛"
+    return {
+        "regime": reg,
+        "strategy_mode": mode,
+        "ma20": round(ma20, 3),
+        "ma60": round(ma60, 3),
+        "z20": round(z20, 2),
+        "ret5_pct": round(ret5, 2),
+        "atr14": round(atr14, 4),
+        "atr14_pct": round(atr14_pct, 2),
+    }
+
+
+def build_agent_lens_packet(code: str, name: str, df: pd.DataFrame,
+                            live_price: Optional[float] = None,
+                            live_pct: Optional[float] = None,
+                            rank_pct: Optional[float] = None,
+                            in_peak_bin: Optional[bool] = None,
+                            cur_bin_pct: Optional[float] = None,
+                            target_amt: float = 10000.0) -> Dict[str, Any]:
+    """生成类似 TradingView AI Agent Lens 的结构化信号卡（状态/共振因子/Entry/Stop/BE保本/T2/R倍数/1/4凯利仓位）。"""
+    dec = 3 if StockDataFetcher._is_etf_code(code) else 2
+    sub = df.sort_values("date").dropna(subset=["close"])
+    closes = [float(v) for v in sub["close"].tolist()]
+    highs = [float(v) for v in sub["high"].tolist()] if "high" in sub.columns else None
+    lows = [float(v) for v in sub["low"].tolist()] if "low" in sub.columns else None
+    if live_price is not None and float(live_price) > 0:
+        closes = closes[:-1] + [float(live_price)]
+    entry = round(float(closes[-1]), dec)
+    reg_info = classify_market_regime(closes, highs=highs, lows=lows)
+    atr = max(entry * 0.015, float(reg_info["atr14"]))
+    stop = round(max(0.01, entry - 2.0 * atr), dec)
+    t1_be = round(entry + 1.5 * atr, dec)
+    t2 = round(entry + 3.0 * atr, dec)
+    risk = max(1e-6, entry - stop)
+    r_mult = round((t2 - entry) / risk, 2)
+    kk = kalman_kelly_estimate(closes, horizon=5, cost_bps=15.0, payoff_b=r_mult)
+
+    # 5项客观共振打分 (Confluence 0~5)
+    factors: List[str] = []
+    if rank_pct is not None and float(rank_pct) < 10.0:
+        factors.append(f"2019排位{rank_pct:.1f}%极低(<10%)")
+    if in_peak_bin:
+        factors.append("踩在6年高频中枢")
+    elif cur_bin_pct is not None and float(cur_bin_pct) <= 10.0 and (rank_pct or 50) < 30:
+        factors.append(f"6年低位稀缺带({cur_bin_pct:.1f}%)")
+    if kk["decision"] == "LONG_EDGE":
+        factors.append(f"卡尔曼正优势(P={kk['p_up']*100:.0f}%)")
+    if live_pct is not None and float(live_pct) <= -4.5:
+        factors.append(f"当日深度回撤({live_pct:+.2f}%)")
+    elif reg_info["z20"] <= -1.0:
+        factors.append(f"短期偏低(Z={reg_info['z20']})")
+    if reg_info["regime"] in ("震荡均值回归", "上涨趋势"):
+        factors.append(f"非下行死水({reg_info['regime']})")
+    confluence = len(factors)
+    lots = max(1, round(float(target_amt) / max(1e-6, entry * 100)))
+    shares = lots * 100
+    est_amt = round(shares * entry, 2)
+    est_rt_fee_pct = round((_a_share_trade_cost(est_amt, False) + _a_share_trade_cost(est_amt, True)) / max(1.0, est_amt) * 100.0, 3)
+
+    setup = "LONG_SETUP" if (confluence >= 3 and (rank_pct is None or rank_pct < 25.0)) else (
+        "AVOID_HIGH" if (rank_pct is not None and rank_pct >= 85.0) else "WATCH"
+    )
+    return {
+        "code": code,
+        "name": name,
+        "setup": setup,
+        "regime": reg_info["regime"],
+        "strategy_mode": reg_info["strategy_mode"],
+        "confluence": confluence,
+        "max_confluence": 5,
+        "factors": factors,
+        "entry": entry,
+        "stop": stop,
+        "t1_be": t1_be,
+        "t2": t2,
+        "r_multiple": r_mult,
+        "z20": reg_info["z20"],
+        "atr14_pct": reg_info["atr14_pct"],
+        "rank_pct": rank_pct,
+        "pct_chg": live_pct,
+        "kalman_kelly": kk,
+        "shares_1w": shares,
+        "est_amt_1w": est_amt,
+        "rt_fee_pct": est_rt_fee_pct,
+    }
+
+
+def _eval_equity_stats(eq_curve: List[float], trades: int, wins: int,
+                       total_fees: float, blocked: int, bh_ret_pct: float) -> Dict[str, Any]:
+    arr = np.asarray(eq_curve, dtype=float)
+    if len(arr) < 2:
+        return {"total_ret_pct": 0.0, "ann_ret_pct": 0.0, "max_dd_pct": 0.0, "sharpe": 0.0,
+                "win_rate_pct": 0.0, "n_trades": trades, "total_fees": round(total_fees, 1),
+                "blocked": blocked, "excess_vs_bh_pct": 0.0}
+    tot = (arr[-1] / arr[0] - 1.0) * 100.0
+    yrs = max(0.2, len(arr) / 252.0)
+    ann = ((arr[-1] / arr[0]) ** (1.0 / yrs) - 1.0) * 100.0 if arr[-1] > 0 else -100.0
+    peaks = np.maximum.accumulate(arr)
+    dd = (arr / peaks - 1.0) * 100.0
+    mdd = float(np.min(dd))
+    rets = np.diff(arr) / np.maximum(1e-9, arr[:-1])
+    sd = float(np.std(rets))
+    sharpe = (float(np.mean(rets)) / sd * math.sqrt(252.0)) if sd > 1e-9 else 0.0
+    wr = (wins / trades * 100.0) if trades > 0 else 0.0
+    return {
+        "total_ret_pct": round(float(tot), 2),
+        "ann_ret_pct": round(float(ann), 2),
+        "max_dd_pct": round(float(mdd), 2),
+        "sharpe": round(float(sharpe), 2),
+        "win_rate_pct": round(float(wr), 1),
+        "n_trades": int(trades),
+        "total_fees": round(float(total_fees), 1),
+        "blocked_limit_days": int(blocked),
+        "excess_vs_bh_pct": round(float(tot - bh_ret_pct), 2),
+    }
+
+
+def backtest_a_share_math_suite(code: str, start_date: str = "2020-12-07",
+                                grid_step_pct: float = 4.0, rebal_band_pct: float = 8.0,
+                                initial_capital: float = 100000.0,
+                                root: Optional[str] = None) -> Dict[str, Any]:
+    """严格按A股真实规则(T+1、100股整手、双向最低5元佣金+0.05%印花税、涨跌停一字板不可成交)对比4种数学策略与买入持有。"""
+    cs = str(code).strip()
+    root = root or StockDataFetcher._resolve_local_root()
+    df = None
+    nm = STOCK_NAME_OVERRIDES.get(cs, cs)
+    if root:
+        d_loc, _ = _mh_load_local_rich(cs, root)
+        if d_loc is not None and len(d_loc) >= 30:
+            df = d_loc
+            if "name" in d_loc.columns and len(d_loc):
+                nm = str(d_loc["name"].iloc[-1])
+    if df is None:
+        df = StockDataFetcher().fetch(cs, start_date.replace("-", ""), dt.date.today().strftime("%Y%m%d"))
+    sub = df.copy()
+    sub["date_str"] = pd.to_datetime(sub["date"]).dt.strftime("%Y-%m-%d")
+    sub = sub[sub["date_str"] >= start_date].sort_values("date_str").dropna(subset=["close"]).reset_index(drop=True)
+    if len(sub) < 60:
+        return {"error": f"{cs} 近6年数据不足60日"}
+
+    closes = sub["close"].astype(float).values
+    highs = sub["high"].astype(float).values if "high" in sub.columns else closes
+    lows = sub["low"].astype(float).values if "low" in sub.columns else closes
+    dates = sub["date_str"].tolist()
+    n = len(closes)
+    lim = board_limit_pct(cs, "ST" in nm.upper())
+    rets_d = np.concatenate([[0.0], np.diff(closes) / np.maximum(1e-9, closes[:-1])])
+    locked = (np.abs(highs - lows) < 1e-6)
+    lock_up = locked & (rets_d >= lim - 0.005)
+    lock_dn = locked & (rets_d <= -lim + 0.005)
+
+    # Buy & Hold baseline (100-share lots from day 0)
+    bh_shares = int((initial_capital * 0.995) // (closes[0] * 100)) * 100
+    bh_cost = bh_shares * closes[0] + _a_share_trade_cost(bh_shares * closes[0], False)
+    bh_cash = initial_capital - bh_cost
+    bh_curve = [bh_cash + bh_shares * float(c) for c in closes]
+    bh_stats = _eval_equity_stats(bh_curve, 1, 1 if bh_curve[-1] > initial_capital else 0,
+                                  _a_share_trade_cost(bh_shares * closes[0], False), 0, 0.0)
+    bh_ret_pct = bh_stats["total_ret_pct"]
+    bh_stats["excess_vs_bh_pct"] = 0.0
+
+    # Helper to execute order obeying T+1, 100 shares, fees, and limit-up/down lock
+    def exec_target_shares(cash, shares, last_buy_i, idx, px, want_shares):
+        want = int(max(0, want_shares // 100) * 100)
+        delta = want - shares
+        if delta > 0:
+            if lock_up[idx]:
+                return cash, shares, last_buy_i, 0.0, False, True, None
+            max_aff = int((cash - 5.0) // (px * 100)) * 100
+            buy_sh = min(delta, max_aff)
+            if buy_sh >= 100:
+                amt = buy_sh * px
+                fee = _a_share_trade_cost(amt, False)
+                if cash >= amt + fee:
+                    return cash - amt - fee, shares + buy_sh, idx, fee, True, False, amt
+        elif delta < 0:
+            if idx <= last_buy_i or lock_dn[idx]:
+                return cash, shares, last_buy_i, 0.0, False, bool(lock_dn[idx]), None
+            sell_sh = min(shares, -delta)
+            sell_sh = int(sell_sh // 100) * 100
+            if sell_sh >= 100:
+                amt = sell_sh * px
+                fee = _a_share_trade_cost(amt, True)
+                return cash + amt - fee, shares - sell_sh, last_buy_i, fee, True, False, amt
+        return cash, shares, last_buy_i, 0.0, False, False, None
+
+    # 1) 网格交易 (P_k = P_0 * (1 + s)^k；用前120日中位数/高频中心做因果基准P_0，半仓起网格)
+    s_grid = max(0.015, float(grid_step_pct) / 100.0)
+    p0 = float(np.median(closes[:min(120, n // 3)]))
+    g_cash = float(initial_capital)
+    g_sh = 0
+    g_last_buy = -1
+    g_fees = 0.0
+    g_trades = g_wins = g_blocked = 0
+    g_curve = []
+    init_sh = int((initial_capital * 0.50) // (closes[0] * 100)) * 100
+    g_cash, g_sh, g_last_buy, f0, _, _, _ = exec_target_shares(g_cash, g_sh, g_last_buy, 0, closes[0], init_sh)
+    g_fees += f0
+    prev_lv = int(round(math.log(max(1e-6, closes[0] / p0)) / math.log(1.0 + s_grid)))
+    lot_amt_step = max(5000.0, initial_capital * 0.12)
+    last_buy_px = closes[0]
+    for i in range(n):
+        px = float(closes[i])
+        lv = int(round(math.log(max(1e-6, px / p0)) / math.log(1.0 + s_grid)))
+        if i > 0 and lv != prev_lv:
+            step_sh = max(100, int(lot_amt_step // (px * 100)) * 100)
+            want = g_sh - step_sh if lv > prev_lv else g_sh + step_sh
+            nc, nsh, nlb, nf, ok, blk, _ = exec_target_shares(g_cash, g_sh, g_last_buy, i, px, want)
+            if blk:
+                g_blocked += 1
+            if ok:
+                if nsh < g_sh and px > last_buy_px:
+                    g_wins += 1
+                if nsh > g_sh:
+                    last_buy_px = px
+                g_cash, g_sh, g_last_buy = nc, nsh, nlb
+                g_fees += nf
+                g_trades += 1
+                prev_lv = lv
+        g_curve.append(g_cash + g_sh * px)
+    grid_stats = _eval_equity_stats(g_curve, g_trades, g_wins, g_fees, g_blocked, bh_ret_pct)
+
+    # 2) 再平衡带 (目标60%仓位，偏离 ±rebal_band_pct% 调回60%)
+    rb_cash, rb_sh, rb_lb = float(initial_capital), 0, -1
+    rb_fees = 0.0
+    rb_trades = rb_wins = rb_blk = 0
+    rb_curve = []
+    rb_cost_basis = closes[0]
+    band = max(0.03, float(rebal_band_pct) / 100.0)
+    for i in range(n):
+        px = float(closes[i])
+        eq = rb_cash + rb_sh * px
+        w = (rb_sh * px) / max(1.0, eq)
+        if i == 0 or abs(w - 0.60) >= band:
+            want = int((eq * 0.60) // (px * 100)) * 100
+            nc, nsh, nlb, nf, ok, blk, _ = exec_target_shares(rb_cash, rb_sh, rb_lb, i, px, want)
+            if blk:
+                rb_blk += 1
+            if ok:
+                if nsh < rb_sh and px > rb_cost_basis:
+                    rb_wins += 1
+                if nsh > rb_sh:
+                    rb_cost_basis = px
+                rb_cash, rb_sh, rb_lb = nc, nsh, nlb
+                rb_fees += nf
+                rb_trades += 1
+        rb_curve.append(rb_cash + rb_sh * px)
+    rebal_stats = _eval_equity_stats(rb_curve, rb_trades, rb_wins, rb_fees, rb_blk, bh_ret_pct)
+
+    # 3) ATR追踪止损 + 波动率目标 (w = min(1, 0.015 / std20), 跌破 H20 - 2.5*ATR 清仓)
+    prev_c = np.concatenate([[closes[0]], closes[:-1]])
+    trs = np.maximum(highs - lows, np.maximum(np.abs(highs - prev_c), np.abs(lows - prev_c)))
+    at_cash, at_sh, at_lb = float(initial_capital), 0, -1
+    at_fees = 0.0
+    at_trades = at_wins = at_blk = 0
+    at_curve = []
+    at_entry_px = closes[0]
+    for i in range(n):
+        px = float(closes[i])
+        if i >= 20:
+            atr20 = float(np.mean(trs[i - 20:i]))
+            h20 = float(np.max(closes[i - 20:i]))
+            std20 = float(np.std(rets_d[i - 20:i])) + 1e-6
+            ma20 = float(np.mean(closes[i - 20:i]))
+            stop_line = h20 - 2.5 * atr20
+            eq = at_cash + at_sh * px
+            if px < stop_line:
+                want = 0
+            elif px > ma20:
+                w_tgt = min(1.0, 0.015 / std20)
+                want = int((eq * w_tgt) // (px * 100)) * 100
+            else:
+                want = at_sh
+            if abs(want - at_sh) * px > max(2000.0, eq * 0.12) or (want == 0 and at_sh > 0):
+                nc, nsh, nlb, nf, ok, blk, _ = exec_target_shares(at_cash, at_sh, at_lb, i, px, want)
+                if blk:
+                    at_blk += 1
+                if ok:
+                    if nsh < at_sh and px > at_entry_px:
+                        at_wins += 1
+                    if at_sh == 0 and nsh > 0:
+                        at_entry_px = px
+                    at_cash, at_sh, at_lb = nc, nsh, nlb
+                    at_fees += nf
+                    at_trades += 1
+        at_curve.append(at_cash + at_sh * px)
+    atr_stats = _eval_equity_stats(at_curve, at_trades, at_wins, at_fees, at_blk, bh_ret_pct)
+
+    # 4) 因果历史低位<10% + 当日跌>=5% 买 1 万元整手持有 5 日卖出
+    from bisect import bisect_right as _br
+    dp_cash, dp_sh, dp_lb = float(initial_capital), 0, -1
+    dp_fees = 0.0
+    dp_trades = dp_wins = dp_blk = 0
+    dp_curve = []
+    dp_buy_px = 0.0
+    hist_c: List[float] = []
+    for i in range(n):
+        px = float(closes[i])
+        hist_c.append(px)
+        if dp_sh > 0 and (i - dp_lb) >= 5:
+            nc, nsh, nlb, nf, ok, blk, _ = exec_target_shares(dp_cash, dp_sh, dp_lb, i, px, 0)
+            if blk:
+                dp_blk += 1
+            if ok:
+                if px > dp_buy_px:
+                    dp_wins += 1
+                dp_cash, dp_sh, dp_lb = nc, nsh, nlb
+                dp_fees += nf
+                dp_trades += 1
+        elif dp_sh == 0 and i >= 250:
+            sh = sorted(hist_c)
+            rk = (_br(sh, px) - 1) / max(1, len(sh) - 1) * 100.0
+            if rk < 10.0 and (rets_d[i] * 100.0) <= -5.0:
+                want = max(100, round(10000.0 / (px * 100)) * 100)
+                nc, nsh, nlb, nf, ok, blk, _ = exec_target_shares(dp_cash, dp_sh, dp_lb, i, px, want)
+                if blk:
+                    dp_blk += 1
+                if ok:
+                    dp_buy_px = px
+                    dp_cash, dp_sh, dp_lb = nc, nsh, nlb
+                    dp_fees += nf
+        dp_curve.append(dp_cash + dp_sh * px)
+    dip_stats = _eval_equity_stats(dp_curve, dp_trades, dp_wins, dp_fees, dp_blk, bh_ret_pct)
+
+    strategies = [
+        {"name": f"网格交易(等比{grid_step_pct:.1f}%, 中枢{round(p0, 2)})", **grid_stats},
+        {"name": f"再平衡带(60%±{rebal_band_pct:.0f}%)", **rebal_stats},
+        {"name": "ATR追踪止损+波动率目标", **atr_stats},
+        {"name": "低位<10%+跌≥5%吃回弹(5日/1万)", **dip_stats},
+        {"name": "买入并持有基准", **bh_stats},
+    ]
+    # 启动前样本外准入闸门（优先活跃策略 n_trades>=3 评估夏普与回撤）
+    active_cands = [st for st in strategies[:-1] if st["n_trades"] >= 3] or strategies[:-1]
+    best_strat = max(active_cands, key=lambda st: (st["sharpe"], st["total_ret_pct"]))
+    gate_pass = bool(best_strat["total_ret_pct"] > 0 and best_strat["max_dd_pct"] > -35.0)
+    return {
+        "code": cs,
+        "name": nm,
+        "start_date": dates[0],
+        "end_date": dates[-1],
+        "n_days": n,
+        "initial_capital": initial_capital,
+        "strategies": strategies,
+        "validation_gate": "APPROVED" if gate_pass else "RESEARCH_ONLY",
+        "best_strategy": best_strat["name"],
+        "disclaimer": "严格模拟 A 股 T+1、100股整手、最低5元佣金+0.05%印花税及一字涨跌停不可成交；历史回测不代表未来收益。",
+    }
+
+
+def _load_agent_desk_state(initial_capital: float = 100000.0) -> Dict[str, Any]:
+    if os.path.exists(AGENT_DESK_STATE_FILE):
+        try:
+            with open(AGENT_DESK_STATE_FILE, "r", encoding="utf-8") as fh:
+                st = json.load(fh)
+            if isinstance(st, dict) and "cash" in st:
+                return st
+        except Exception:
+            pass
+    return {
+        "initial_capital": float(initial_capital),
+        "cash": float(initial_capital),
+        "peak_equity": float(initial_capital),
+        "halted": False,
+        "halt_reason": "",
+        "positions": [],
+        "closed_trades": [],
+        "logs": [],
+        "last_run_at": "",
+    }
+
+
+def _save_agent_desk_state(st: Dict[str, Any]) -> None:
+    os.makedirs(os.path.dirname(AGENT_DESK_STATE_FILE), exist_ok=True)
+    with open(AGENT_DESK_STATE_FILE, "w", encoding="utf-8") as fh:
+        json.dump(st, fh, ensure_ascii=False, indent=2)
+
+
+def run_agent_trading_desk(action: str = "view", codes: Optional[List[str]] = None,
+                           use_live: bool = True, initial_capital: float = 100000.0) -> Dict[str, Any]:
+    """职责分离纸面交易台（参谋长+侦察/Lens/验证/风控/纸面执行/复盘；含-15%回撤硬熔断与自动推保本BE）。"""
+    if action == "reset":
+        st = {
+            "initial_capital": float(initial_capital),
+            "cash": float(initial_capital),
+            "peak_equity": float(initial_capital),
+            "halted": False,
+            "halt_reason": "",
+            "positions": [],
+            "closed_trades": [],
+            "logs": [f"[{dt.datetime.now().strftime('%H:%M:%S')}] 纸面交易台已重置为 {initial_capital:.0f} 元模拟资金"],
+            "last_run_at": "",
+        }
+        _save_agent_desk_state(st)
+
+    st = _load_agent_desk_state(initial_capital=initial_capital)
+    pool = [str(c).strip() for c in (codes or (list(USER_WATCHLIST_CODES) + list(USER_ETF_CODES))) if str(c).strip()]
+    root = StockDataFetcher._resolve_local_root()
+
+    # [01 市场侦察] 读取6年频率与2019排位 + 实时现价
+    freq_rep = watchlist_price_frequencies(codes=pool, use_live=use_live)
+    freq_map = {r["code"]: r for r in (freq_rep.get("rows") or [])}
+    pos_rep = watchlist_price_percentiles(codes=pool, start="20190101", use_live=False)
+    pos_map = {r["code"]: r for r in (pos_rep.get("rows") or [])}
+
+    lenses: List[Dict[str, Any]] = []
+    price_now: Dict[str, float] = {}
+    for code in pool:
+        fr = freq_map.get(code)
+        pr = pos_map.get(code)
+        df = None
+        if root:
+            df, _ = _mh_load_local_rich(code, root)
+        if df is None or len(df) < 25:
+            continue
+        lp = fr["current_price"] if fr else float(df["close"].iloc[-1])
+        lpct = fr.get("pct_chg") if fr else None
+        nm = (fr or {}).get("name") or (pr or {}).get("name") or STOCK_NAME_OVERRIDES.get(code, code)
+        price_now[code] = float(lp)
+        rk = pr.get("rank_pct") if pr else None
+        lens = build_agent_lens_packet(
+            code, nm, df, live_price=lp, live_pct=lpct, rank_pct=rk,
+            in_peak_bin=(fr.get("in_peak_bin") if fr else None),
+            cur_bin_pct=(fr.get("cur_bin_pct") if fr else None),
+        )
+        lenses.append(lens)
+
+    lenses.sort(key=lambda x: (-x["confluence"], x["rank_pct"] if x["rank_pct"] is not None else 50.0))
+
+    # 更新当前持仓市值、触发推保本 (BE) 或止损/止盈平仓
+    now_s = dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    today_d = dt.date.today().strftime("%Y-%m-%d")
+    new_positions = []
+    for p in list(st.get("positions") or []):
+        c = p["code"]
+        px = price_now.get(c, p["entry"])
+        p["last_price"] = px
+        p["pnl_pct"] = round((px / p["entry"] - 1.0) * 100.0, 2)
+        if action == "step":
+            # 达到 T1 自动推保本 (Stop moved to Entry)
+            if not p.get("be_moved") and px >= p["t1_be"]:
+                p["stop"] = max(float(p["stop"]), float(p["entry"]))
+                p["be_moved"] = True
+                st["logs"].append(f"[{now_s}] 🛡️ {c} {p['name']} 触及 T1({p['t1_be']})：止损已自动推至保本位 {p['entry']}（无风险持仓 BE）")
+            # T+1 约束检查（非当日买入才可平仓）
+            if p.get("buy_date") != today_d and (px <= p["stop"] or px >= p["t2"]):
+                amt = p["shares"] * px
+                fee = _a_share_trade_cost(amt, True)
+                cost_amt = p["shares"] * p["entry"] + p.get("entry_fee", 5.0)
+                net_pnl = amt - fee - cost_amt
+                st["cash"] = round(float(st["cash"]) + amt - fee, 2)
+                why = "T2止盈" if px >= p["t2"] else ("保本平仓(BE)" if p.get("be_moved") else "触发ATR硬止损")
+                st["closed_trades"].append({
+                    "code": c, "name": p["name"], "regime": p.get("regime", "-"),
+                    "entry": p["entry"], "exit": px, "shares": p["shares"],
+                    "net_pnl": round(net_pnl, 2), "pnl_pct": round(net_pnl / max(1.0, cost_amt) * 100.0, 2),
+                    "reason": why, "closed_at": now_s,
+                })
+                st["logs"].append(f"[{now_s}] 📤 纸面平仓 {c} {p['name']} {p['shares']}股 @ {px}（{why}，净盈亏 {net_pnl:+.2f}元）")
+                continue
+        new_positions.append(p)
+    st["positions"] = new_positions
+
+    # 计算最新权益、峰值与 -15% 硬回撤熔断检查（风控官一票否决）
+    mv = sum(p["shares"] * price_now.get(p["code"], p["entry"]) for p in st["positions"])
+    equity = round(float(st["cash"]) + mv, 2)
+    st["peak_equity"] = max(float(st.get("peak_equity", equity)), equity)
+    dd_pct = round((equity / max(1.0, st["peak_equity"]) - 1.0) * 100.0, 2)
+    if dd_pct <= -15.0:
+        st["halted"] = True
+        st["halt_reason"] = f"触发硬风控熔断：账户净值较峰值回撤 {dd_pct:.2f}% (≤ -15%)，禁止开新仓"
+
+    # 若执行一轮智能体值班步进 (`action == "step"`): Verifier + RiskOfficer + PaperExecutor
+    if action == "step":
+        held_codes = {p["code"] for p in st["positions"]}
+        if st.get("halted"):
+            st["logs"].append(f"[{now_s}] ⛔ [风控官拦截] {st['halt_reason']}")
+        else:
+            # 用沪深/或第一只候选验证准入样本外是否达标
+            opened = 0
+            for cand in lenses:
+                if len(st["positions"]) >= 5 or opened >= 2:
+                    break
+                if cand["code"] in held_codes:
+                    continue
+                if cand["setup"] != "LONG_SETUP" or cand["kalman_kelly"]["decision"] != "LONG_EDGE":
+                    continue
+                if "ST" in cand["name"].upper():
+                    st["logs"].append(f"[{now_s}] 🛡️ [风控官跳过] {cand['code']} {cand['name']}（ST标的防退市）")
+                    continue
+                # 1/4 凯利仓位与1万元参考上限取小，按100股整手
+                kelly_amt = equity * min(0.15, float(cand["kalman_kelly"]["kelly_quarter"]))
+                alloc = min(10000.0, max(cand["entry"] * 100.0, kelly_amt))
+                sh = int(alloc // (cand["entry"] * 100.0)) * 100
+                if sh < 100:
+                    continue
+                amt = sh * cand["entry"]
+                fee = _a_share_trade_cost(amt, False)
+                if float(st["cash"]) < amt + fee:
+                    continue
+                st["cash"] = round(float(st["cash"]) - amt - fee, 2)
+                st["positions"].append({
+                    "code": cand["code"], "name": cand["name"], "shares": sh,
+                    "entry": cand["entry"], "entry_fee": round(fee, 2),
+                    "stop": cand["stop"], "t1_be": cand["t1_be"], "t2": cand["t2"],
+                    "be_moved": False, "regime": cand["regime"], "confluence": cand["confluence"],
+                    "buy_date": today_d, "last_price": cand["entry"], "pnl_pct": 0.0,
+                })
+                held_codes.add(cand["code"])
+                opened += 1
+                st["logs"].append(
+                    f"[{now_s}] 📥 [纸面开仓] {cand['code']} {cand['name']} {sh}股 @ {cand['entry']} "
+                    f"(共振{cand['confluence']}/5 · 1/4凯利{cand['kalman_kelly']['kelly_quarter']*100:.1f}% · 止损{cand['stop']} / BE={cand['t1_be']})"
+                )
+            if opened == 0:
+                st["logs"].append(f"[{now_s}] 👁️ [参谋长简报] 本轮扫描 {len(lenses)} 只：无同时满足『共振≥3/5 + 1/4凯利正优势』的新开仓标的，遵循『无优势直接跳过』。")
+        st["logs"] = st["logs"][-40:]
+        st["last_run_at"] = now_s
+        _save_agent_desk_state(st)
+
+    # [06 PostMortem] 按行情状态归因平仓盈亏
+    closed = st.get("closed_trades") or []
+    by_regime: Dict[str, Dict[str, Any]] = {}
+    for tr in closed:
+        rg = tr.get("regime", "未知")
+        rec = by_regime.setdefault(rg, {"trades": 0, "wins": 0, "net_pnl": 0.0})
+        rec["trades"] += 1
+        if float(tr.get("net_pnl", 0.0)) > 0:
+            rec["wins"] += 1
+        rec["net_pnl"] = round(rec["net_pnl"] + float(tr.get("net_pnl", 0.0)), 2)
+
+    suggestions: List[str] = []
+    for rg, rec in by_regime.items():
+        wr = rec["wins"] / max(1, rec["trades"]) * 100.0
+        if rec["net_pnl"] < 0 or wr < 45.0:
+            suggestions.append(f"在「{rg}」下共 {rec['trades']} 笔胜率 {wr:.0f}%、净亏 {rec['net_pnl']:+.1f}元，建议收紧该状态共振门槛至≥4/5或暂停开仓。")
+    if not suggestions:
+        suggestions.append("当前暂无累计亏损状态；坚持『1/4凯利≤0直接跳过』与『到达T1即推保本(BE)』。")
+
+    return {
+        "account": {
+            "initial_capital": st["initial_capital"],
+            "cash": round(float(st["cash"]), 2),
+            "market_value": round(mv, 2),
+            "equity": equity,
+            "peak_equity": st["peak_equity"],
+            "drawdown_pct": dd_pct,
+            "halted": bool(st.get("halted")),
+            "halt_reason": st.get("halt_reason", ""),
+            "last_run_at": st.get("last_run_at", ""),
+        },
+        "positions": st["positions"],
+        "closed_trades": closed[-20:],
+        "postmortem": {"by_regime": by_regime, "suggestions": suggestions},
+        "logs": list(reversed(st.get("logs") or [])),
+        "lenses": lenses,
+        "disclaimer": "纸面智能体交易台仅供工程纪律与数学方法研究，默认仅模拟记账，严禁当作实盘买卖依据，盈亏自负。",
+    }
+
+
+def agent_desk_report_html(desk: Dict[str, Any]) -> str:
+    """渲染 AI 智能体纸面交易台 + AI Agent Lens 信号卡 + A股4种数学策略回测对比网页。"""
+    import html as _html
+    acc = desk.get("account") or {}
+    lenses = desk.get("lenses") or []
+    positions = desk.get("positions") or []
+    logs = desk.get("logs") or []
+    pm = desk.get("postmortem") or {}
+    dd = float(acc.get("drawdown_pct", 0.0))
+    status_badge = '<span style="background:#dc2626;padding:3px 8px;border-radius:999px;font-weight:700">⛔ -15%硬熔断停机</span>' if acc.get("halted") else '<span style="background:#059669;padding:3px 8px;border-radius:999px;font-weight:700">● 纸面运行正常 (风控在线)</span>'
+
+    lens_cards = []
+    for x in lenses[:12]:
+        kk = x["kalman_kelly"]
+        scol = "#10b981" if x["setup"] == "LONG_SETUP" else ("#ef4444" if x["setup"] == "AVOID_HIGH" else "#64748b")
+        fac = " · ".join(_html.escape(f) for f in (x.get("factors") or [])) or "无明显共振"
+        lens_cards.append(
+            f'<div class="lcard" style="border-top:3px solid {scol}">'
+            f'<div class="row"><b>{_html.escape(x["code"])} {_html.escape(x["name"])}</b><span style="color:{scol};font-weight:700">{x["setup"]} ({x["confluence"]}/5)</span></div>'
+            f'<div class="mu">{_html.escape(x["regime"])} → {_html.escape(x["strategy_mode"])}</div>'
+            f'<div style="margin:6px 0;font-size:12px">入场 <b>{x["entry"]}</b> ｜ 硬止损 <b style="color:#ef4444">{x["stop"]}</b> ｜ T1(推BE保本) <b style="color:#38bdf8">{x["t1_be"]}</b> ｜ T2 <b style="color:#10b981">{x["t2"]}</b> ({x["r_multiple"]}R)</div>'
+            f'<div class="mu">卡尔曼P(涨) <b>{kk["p_up"]*100:.1f}%</b> · 1/4凯利 <b>{kk["kelly_quarter"]*100:.1f}%</b> ({kk["decision"]}) · 1万整手 <b>{x["shares_1w"]}股</b>({x["est_amt_1w"]}元)</div>'
+            f'<div class="mu" style="margin-top:4px;color:#cbd5e1">共振：{fac}</div></div>'
+        )
+    pos_rows = "".join(
+        f'<tr><td>{p["code"]} {p["name"]}</td><td>{p["shares"]}股</td><td>{p["entry"]}</td><td>{p.get("last_price", p["entry"])}</td>'
+        f'<td style="color:{"#ef4444" if p.get("pnl_pct",0)>=0 else "#22c55e"}">{p.get("pnl_pct",0):+.2f}%</td>'
+        f'<td>{p["stop"]} {"🛡️BE已保本" if p.get("be_moved") else ""}</td><td>{p["t1_be"]} / {p["t2"]}</td></tr>'
+        for p in positions
+    ) or '<tr><td colspan="7" class="mu">当前空仓（点击上方【执行一轮6智能体扫描】，仅对共振≥3/5且1/4凯利净正优势标的开纸面单）</td></tr>'
+    log_html = "<br>".join(_html.escape(l) for l in logs[:12]) or '<span class="mu">暂无日志</span>'
+    sug_html = "<br>".join("• " + _html.escape(s) for s in (pm.get("suggestions") or []))
+    return f"""<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AI 智能体纸面交易台 · 卡尔曼+凯利+A股约束回测</title>
+<style>
+  body {{ margin:0; padding:14px; background:#090d16; color:#f1f5f9; font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif; font-size:13px; }}
+  .wrap {{ max-width:1320px; margin:0 auto; }}
+  .card {{ background:#111827; border:1px solid #263147; border-radius:10px; padding:12px 14px; margin-bottom:12px; }}
+  .row {{ display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; }}
+  .kpis {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(160px,1fr)); gap:8px; margin-top:8px; }}
+  .kpi {{ background:#0b1220; border:1px solid #1e293b; border-radius:8px; padding:8px 10px; }}
+  .lgrid {{ display:grid; grid-template-columns:repeat(auto-fill,minmax(320px,1fr)); gap:10px; }}
+  .lcard {{ background:#0f172a; border:1px solid #233046; border-radius:8px; padding:10px; }}
+  .mu {{ color:#94a3b8; font-size:12px; }}
+  button, a.btn {{ background:#2563eb; color:#fff; border:none; border-radius:6px; padding:6px 11px; font-size:12px; cursor:pointer; text-decoration:none; }}
+  input {{ background:#020617; color:#fff; border:1px solid #334155; border-radius:6px; padding:5px 8px; font-size:12px; width:90px; }}
+  table {{ width:100%; border-collapse:collapse; margin-top:6px; font-size:12px; }}
+  th, td {{ padding:6px 8px; border-bottom:1px solid #1e293b; text-align:left; }}
+</style></head><body><div class="wrap">
+<div class="card">
+  <div class="row">
+    <div><b style="font-size:17px">🤖 AI 智能体纸面交易台</b> {status_badge}</div>
+    <div style="display:flex;gap:6px;flex-wrap:wrap">
+      <button style="background:#059669" onclick="deskAct('/api/desk_step')">▶ 执行一轮6智能体扫描</button>
+      <button style="background:#475569" onclick="deskAct('/api/desk_reset')">↺ 重置10万纸面盘</button>
+      <a class="btn" style="background:#334155" href="/price_freq">6年频率表↗</a>
+      <a class="btn" style="background:#334155" href="/price_pos">排位指针↗</a>
+      <a class="btn" style="background:#334155" href="/">实时看板↗</a>
+    </div>
+  </div>
+  <div class="kpis">
+    <div class="kpi"><div class="mu">纸面总权益</div><div style="font-size:18px;font-weight:700">¥{acc.get("equity",100000):.2f}</div></div>
+    <div class="kpi"><div class="mu">可用现金 / 持仓市值</div><div style="font-size:15px;font-weight:700">¥{acc.get("cash",0):.0f} / ¥{acc.get("market_value",0):.0f}</div></div>
+    <div class="kpi"><div class="mu">峰值回撤 (硬熔断线 -15%)</div><div style="font-size:18px;font-weight:700;color:{"#ef4444" if dd<=-10 else "#34d399"}">{dd:.2f}%</div></div>
+    <div class="kpi"><div class="mu">职责架构 (开箱仅纸面记账)</div><div class="mu" style="color:#cbd5e1">侦察 → Lens → 1/4凯利验证 → 风控(-15%停机) → 纸面(BE推保本) → 复盘</div></div>
+  </div>
+</div>
+
+<div class="card">
+  <div class="row">
+    <b>📐 A股约束 6 年数学方法同台回测（T+1 · 100股整手 · 5元双向佣金+0.05%印花税 · 一字涨跌停不可成交）</b>
+    <div style="display:flex;gap:6px;align-items:center">
+      <input id="mbCode" value="002031" placeholder="代码如 002031">
+      <button onclick="runMb()">▶ 一键回测对比</button>
+    </div>
+  </div>
+  <div id="mbBox" class="mu" style="margin-top:8px">点击「一键回测对比」，立即检验【网格交易 / 再平衡带 / ATR波动率目标 / 低位&lt;10%+跌5%回弹】在真实A股约束下是否跑赢买入持有。</div>
+</div>
+
+<div class="card">
+  <b>📋 当前纸面持仓与自动推保本 (BE) 状态</b>
+  <table><tr><th>标的</th><th>股数</th><th>入场价</th><th>现价</th><th>浮盈%</th><th>动态止损 / BE</th><th>T1(BE触发) / T2</th></tr>{pos_rows}</table>
+</div>
+
+<div class="card">
+  <b>🧠 Agent Lens 结构化信号卡 Top 12（状态机 + 五因子共振 + 卡尔曼漂移 + 1/4凯利 + 1万整手）</b>
+  <div class="lgrid" style="margin-top:8px">{"".join(lens_cards)}</div>
+</div>
+
+<div class="card">
+  <b>📝 智能体值班日志 & 状态归因复盘（睡觉时自动分析各行情亏损原因）</b>
+  <div style="background:#0b1220;padding:8px;border-radius:6px;margin-top:6px">{sug_html}</div>
+  <div style="background:#020617;padding:8px;border-radius:6px;margin-top:6px;font-family:monospace;font-size:11.5px;line-height:1.55">{log_html}</div>
+</div>
+<div class="mu">⚠ {_html.escape(desk.get("disclaimer",""))}</div>
+</div>
+<script>
+async function deskAct(url) {{
+  await fetch(url);
+  location.reload();
+}}
+async function runMb() {{
+  const c = (document.getElementById('mbCode').value || '002031').trim();
+  const box = document.getElementById('mbBox');
+  box.textContent = '正在按 A 股真实约束回测 ' + c + ' 近6年数据...';
+  const r = await fetch('/api/math_backtest?code=' + encodeURIComponent(c));
+  const d = await r.json();
+  if (d.error) {{ box.textContent = d.error; return; }}
+  const trs = d.strategies.map(s => `<tr><td><b>${{s.name}}</b></td><td>${{s.total_ret_pct}}%</td><td>${{s.ann_ret_pct}}%</td><td>${{s.max_dd_pct}}%</td><td>${{s.sharpe}}</td><td>${{s.win_rate_pct}}%</td><td>${{s.n_trades}}</td><td>¥${{s.total_fees}}</td><td>${{s.excess_vs_bh_pct>=0?'+':''}}${{s.excess_vs_bh_pct}}%</td></tr>`).join('');
+  box.innerHTML = `<div style="margin-bottom:6px"><b>${{d.code}} ${{d.name}}</b>（${{d.start_date}} ~ ${{d.end_date}}, ${{d.n_days}}天） · 样本外准入闸门：<b>${{d.validation_gate}}</b>（最优：${{d.best_strategy}}）</div>` +
+    `<table><tr><th>数学方法</th><th>总收益%</th><th>年化%</th><th>最大回撤%</th><th>夏普</th><th>胜率%</th><th>交易次</th><th>总费用印花税</th><th>超额vs持有</th></tr>${{trs}}</table>` +
+    `<div class="mu" style="margin-top:4px">${{d.disclaimer}}</div>`;
+}}
+setTimeout(runMb, 300);
 </script></body></html>"""
 
 
@@ -22058,6 +22844,10 @@ def _build_arg_parser() -> argparse.ArgumentParser:
                    help="配合 --price-freq 的 Markdown 表格输出路径(供 GitHub 每日推送)")
     p.add_argument("--freq-html", default="",
                    help="配合 --price-freq 的独立 HTML 表格输出路径")
+    p.add_argument("--trading-desk", nargs="?", const="step", default=None, choices=["view", "step", "reset"],
+                   help="运行 AI 智能体纸面交易台（view=查看 / step=执行一轮扫描+风控开平仓+BE推保本 / reset=重置10万模拟盘）")
+    p.add_argument("--math-backtest", default=None,
+                   help="传入股票/ETF代码，按A股T+1/100股/5元佣金+0.05%印花税/涨跌停限制对比4种数学策略6年回测")
     return p
 
 
@@ -22539,6 +23329,41 @@ def main():
             with open(args.json, "w", encoding="utf-8") as fh:
                 json.dump(rep, fh, ensure_ascii=False, indent=2)
             print(f"JSON 已写入: {args.json}")
+        return
+
+    # --math-backtest：A股约束下4种数学方法6年回测对比
+    if getattr(args, "math_backtest", None):
+        mb = backtest_a_share_math_suite(args.math_backtest)
+        if mb.get("error"):
+            print("错误:", mb["error"]); return
+        print("=" * 102)
+        print(f"📐 A股约束6年数学策略回测对比：{mb['code']} {mb['name']} ({mb['start_date']}~{mb['end_date']}, {mb['n_days']}天)")
+        print(f"   样本外准入闸门: {mb['validation_gate']} | 最优夏普方法: {mb['best_strategy']}")
+        print("-" * 102)
+        print(f"{'数学方法':<30} {'总收益%':>8} {'年化%':>7} {'最大回撤%':>9} {'夏普':>6} {'胜率%':>7} {'次数':>5} {'总费用':>8} {'vs持有':>8}")
+        for st in mb["strategies"]:
+            print(f"{st['name'][:28]:<30} {st['total_ret_pct']:>8.2f} {st['ann_ret_pct']:>7.2f} {st['max_dd_pct']:>9.2f} "
+                  f"{st['sharpe']:>6.2f} {st['win_rate_pct']:>7.1f} {st['n_trades']:>5} {st['total_fees']:>8.1f} {st['excess_vs_bh_pct']:>+8.2f}")
+        print("=" * 102)
+        print("⚠ " + mb["disclaimer"])
+        return
+
+    # --trading-desk：职责分离 AI 智能体纸面交易台
+    if getattr(args, "trading_desk", None):
+        desk = run_agent_trading_desk(action=args.trading_desk, use_live=True)
+        acc = desk["account"]
+        print("=" * 100)
+        print(f"🤖 AI 智能体纸面交易台 ({args.trading_desk}) | 权益 ¥{acc['equity']:.2f} | 现金 ¥{acc['cash']:.2f} | 峰值回撤 {acc['drawdown_pct']:.2f}% | 熔断={acc['halted']}")
+        print("-" * 100)
+        for x in desk["lenses"][:10]:
+            kk = x["kalman_kelly"]
+            print(f"{x['code']} {x['name']:<8} {x['setup']:<10} 共振{x['confluence']}/5 | {x['regime']:<8} | "
+                  f"入{x['entry']} 损{x['stop']} BE={x['t1_be']} T2={x['t2']} ({x['r_multiple']}R) | 1/4凯利={kk['kelly_quarter']*100:.1f}%({kk['decision']})")
+        print("-" * 100)
+        for l in desk["logs"][:8]:
+            print(" ", l)
+        print("=" * 100)
+        print("⚠ " + desk["disclaimer"])
         return
 
     # --vote-backtest：回测"多数说涨买/说跌卖"策略

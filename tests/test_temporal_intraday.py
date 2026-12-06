@@ -1309,3 +1309,94 @@ def test_price_freq_baseline_and_incremental_today(tmp_path, monkeypatch):
             assert "近6年自选股价出现频率分布表" in html_pf and "000001" in html_pf
     finally:
         srv.stop()
+
+
+def test_kalman_kelly_agent_desk_and_math_backtest(tmp_path, monkeypatch):
+    """验证卡尔曼+1/4凯利、AgentLens信号卡、-15%回撤硬熔断+自动推BE保本、A股约束4种数学方法回测及/desk路由。"""
+    # 1) Kalman + 1/4 Kelly sanity: noisy downtrend -> SKIP; smooth uptrend -> bounded [0, 0.25]
+    dn = [10.0 * (0.992 ** i) for i in range(60)]
+    kk_dn = s.kalman_kelly_estimate(dn, horizon=5)
+    assert kk_dn["decision"] == "SKIP" and kk_dn["kelly_quarter"] == 0.0
+    up = [10.0 * (1.008 ** i) for i in range(60)]
+    kk_up = s.kalman_kelly_estimate(up, horizon=5)
+    assert 0.35 <= kk_up["p_up"] <= 0.65
+    assert 0.0 <= kk_up["kelly_quarter"] <= 0.25
+
+    # 2) Build synthetic 320-day oscillating + trending dataset for A-share math suite + Agent desk
+    csv_dir = tmp_path / "每只股票一个文件" / "前复权"
+    csv_dir.mkdir(parents=True)
+    dates = pd.date_range("2021-01-04", periods=320, freq="B")
+    rng = np.random.default_rng(7)
+    base_px = 10.0 + 1.5 * np.sin(np.linspace(0, 12 * np.pi, 320)) + np.linspace(0, 1.5, 320) + rng.normal(0, 0.12, 320)
+    base_px = np.maximum(5.0, np.round(base_px, 2))
+    df = pd.DataFrame({
+        "日期": list(dates.strftime("%Y-%m-%d")),
+        "代码": "000001", "名称": "测试标",
+        "开盘价": base_px, "最高价": np.round(base_px * 1.015, 2),
+        "最低价": np.round(base_px * 0.985, 2), "收盘价": base_px,
+        "前收盘价": np.concatenate([[base_px[0]], base_px[:-1]]),
+        "成交量（股）": [1000000] * 320, "退市时间": ["-"] * 320,
+    })
+    df.to_csv(csv_dir / "000001.csv", index=False, encoding="utf-8-sig")
+
+    monkeypatch.setenv("STOCK_LOCAL_DATA_ROOT", str(tmp_path))
+    monkeypatch.setattr(s, "UPDATED_DATA_ROOT", str(tmp_path))
+
+    mb = s.backtest_a_share_math_suite("000001", start_date="2021-01-04", root=str(tmp_path))
+    assert len(mb["strategies"]) == 5
+    assert mb["validation_gate"] in ("APPROVED", "RESEARCH_ONLY")
+    assert all("max_dd_pct" in st and "total_fees" in st for st in mb["strategies"])
+
+    # 3) AgentPaperDesk: test -15% drawdown hard circuit breaker + BE move
+    desk_file = str(tmp_path / "agent_desk_state.json")
+    bpath = str(tmp_path / "price_freq_6y_baseline.json")
+    s.build_price_freq_baseline(codes=["000001"], start_date="2021-01-04", root=str(tmp_path), out_path=bpath)
+    monkeypatch.setattr(s, "AGENT_DESK_STATE_FILE", desk_file)
+    monkeypatch.setattr(s, "PRICE_FREQ_BASELINE_FILE", bpath)
+    monkeypatch.setattr(s.StockDataFetcher, "fetch_realtime_batch", staticmethod(
+        lambda codes, include_indices=False: {"quotes": {}}
+    ))
+
+    # Inject a state that hit -16% drawdown -> RiskOfficer MUST set halted=True
+    with open(desk_file, "w", encoding="utf-8") as fh:
+        json.dump({
+            "initial_capital": 100000.0, "cash": 83000.0, "peak_equity": 100000.0,
+            "halted": False, "halt_reason": "", "positions": [], "closed_trades": [], "logs": [], "last_run_at": ""
+        }, fh)
+    d_halt = s.run_agent_trading_desk(action="step", codes=["000001"], use_live=False)
+    assert d_halt["account"]["halted"] is True
+    assert "-15%" in d_halt["account"]["halt_reason"]
+
+    # Reset and test BE auto-move when open position's price exceeds t1_be
+    s.run_agent_trading_desk(action="reset", codes=["000001"], use_live=False)
+    with open(desk_file, "w", encoding="utf-8") as fh:
+        json.dump({
+            "initial_capital": 100000.0, "cash": 90000.0, "peak_equity": 100000.0,
+            "halted": False, "halt_reason": "",
+            "positions": [{
+                "code": "000001", "name": "测试标", "shares": 1000,
+                "entry": 8.0, "entry_fee": 5.0, "stop": 7.5, "t1_be": 9.0, "t2": 20.0,
+                "be_moved": False, "regime": "震荡均值回归", "confluence": 3,
+                "buy_date": "2020-01-01", "last_price": 8.0, "pnl_pct": 0.0,
+            }],
+            "closed_trades": [], "logs": [], "last_run_at": ""
+        }, fh)
+    d_be = s.run_agent_trading_desk(action="step", codes=["000001"], use_live=False)
+    assert d_be["positions"][0]["be_moved"] is True
+    assert d_be["positions"][0]["stop"] >= 8.0
+
+    # Web routes /desk, /api/desk, /api/math_backtest
+    svc = s.AutoAnalysisService(codes=["000001"], interval_sec=60.0)
+    srv = s.MobileWebServer(svc, host="127.0.0.1", port=0)
+    srv.start(background=True)
+    try:
+        import urllib.request
+        base = f"http://127.0.0.1:{srv.port}"
+        with urllib.request.urlopen(base + "/desk", timeout=10) as resp:
+            dhtml = resp.read().decode("utf-8")
+            assert "AI 智能体纸面交易台" in dhtml and "A股约束 6 年数学方法同台回测" in dhtml
+        with urllib.request.urlopen(base + "/api/math_backtest?code=000001", timeout=10) as resp:
+            mres = json.loads(resp.read().decode("utf-8"))
+            assert len(mres["strategies"]) == 5
+    finally:
+        srv.stop()
