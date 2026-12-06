@@ -1245,3 +1245,67 @@ def test_watchlist_price_percentiles_and_web_pointer(tmp_path, monkeypatch):
             assert "2019~2026排序" in whtml
     finally:
         srv.stop()
+
+
+def test_price_freq_baseline_and_incremental_today(tmp_path, monkeypatch):
+    """验证 6 年股价频率基线构建、只重算今日现价范围（含新交易日+1天及同日不重复累加）与 /price_freq 接口。"""
+    csv_dir = tmp_path / "每只股票一个文件" / "前复权"
+    csv_dir.mkdir(parents=True)
+    dates = pd.date_range("2020-12-07", periods=10, freq="B")
+    # 000001: [10..19] with 12.0 appearing 3 times (mode=12.0)
+    closes = [10.0, 12.0, 12.0, 12.0, 14.0, 15.0, 16.0, 17.0, 18.0, 19.0]
+    pd.DataFrame({
+        "日期": list(dates.strftime("%Y-%m-%d")),
+        "代码": "000001", "名称": "频测样", "收盘价": closes, "退市时间": ["-"] * 10,
+    }).to_csv(csv_dir / "000001.csv", index=False, encoding="utf-8-sig")
+
+    bpath = str(tmp_path / "price_freq_6y_baseline.json")
+    bl = s.build_price_freq_baseline(codes=["000001"], start_date="2020-12-07", root=str(tmp_path), out_path=bpath)
+    assert bl["meta"]["n_stocks"] == 1
+    assert bl["stocks"]["000001"]["mode_price"] == 12.0
+    assert bl["stocks"]["000001"]["mode_days"] == 3
+    last_d = bl["stocks"]["000001"]["last_date"]
+
+    # Case 1: 新交易日现价 18.50 -> n_days 从 10 增至 11，18.10~19.00 档位数 +1
+    monkeypatch.setattr(s, "PRICE_FREQ_BASELINE_FILE", bpath)
+    monkeypatch.setattr(s.StockDataFetcher, "fetch_realtime_batch", staticmethod(
+        lambda codes, include_indices=False: {
+            "quotes": {
+                "000001": {"code": "000001", "name": "频测样", "price": 18.50, "pct": 2.0, "quote_date": "2099-01-02"}
+            }
+        }
+    ))
+    rep_new = s.watchlist_price_frequencies(codes=["000001"], use_live=True, baseline_path=bpath)
+    assert rep_new["summary"]["n_scored"] == 1
+    r_new = rep_new["rows"][0]
+    assert r_new["n_days"] == 11 and r_new["is_new_day"] is True
+    assert r_new["cur_bin_idx"] == 10
+    assert "18.50" in r_new["current_price_str"]
+    md = s.format_price_freq_markdown(rep_new)
+    assert "000001" in md and "现价所在价格带" in md and "最高频单价(众数)" in md
+
+    # Case 2: 同日(<= last_date)重复刷新不重复 +1 天
+    monkeypatch.setattr(s.StockDataFetcher, "fetch_realtime_batch", staticmethod(
+        lambda codes, include_indices=False: {
+            "quotes": {
+                "000001": {"code": "000001", "name": "频测样", "price": 19.00, "pct": 0.0, "quote_date": last_d}
+            }
+        }
+    ))
+    rep_same = s.watchlist_price_frequencies(codes=["000001"], use_live=True, baseline_path=bpath)
+    assert rep_same["rows"][0]["n_days"] == 10 and rep_same["rows"][0]["is_new_day"] is False
+
+    svc = s.AutoAnalysisService(codes=["000001"], interval_sec=60.0)
+    srv = s.MobileWebServer(svc, host="127.0.0.1", port=0)
+    srv.start(background=True)
+    try:
+        import urllib.request
+        base = f"http://127.0.0.1:{srv.port}"
+        with urllib.request.urlopen(base + "/api/price_freq", timeout=10) as resp:
+            djson = json.loads(resp.read().decode("utf-8"))
+            assert djson["rows"][0]["code"] == "000001"
+        with urllib.request.urlopen(base + "/price_freq", timeout=10) as resp:
+            html_pf = resp.read().decode("utf-8")
+            assert "近6年自选股价出现频率分布表" in html_pf and "000001" in html_pf
+    finally:
+        srv.stop()

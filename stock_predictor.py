@@ -1601,6 +1601,8 @@ class StockDataFetcher:
         bids_t = [(tp(9 + 2 * i), tp(10 + 2 * i)) for i in range(5)]
         asks_t = [(tp(19 + 2 * i), tp(20 + 2 * i)) for i in range(5)]
         nm = str(parts[1]).strip() if len(parts) > 1 and str(parts[1]).strip() else None
+        raw_ts = str(parts[30]).strip() if len(parts) > 30 else ""
+        qdate = f"{raw_ts[0:4]}-{raw_ts[4:6]}-{raw_ts[6:8]}" if len(raw_ts) >= 8 and raw_ts[:8].isdigit() else None
         return {
             "code": got_code,
             "name": nm,
@@ -1610,6 +1612,7 @@ class StockDataFetcher:
             "outer_vol": tp(7), "inner_vol": tp(8),
             "turnover": tp(38), "vol_ratio": tp(49),
             "limit_up": tp(47), "limit_down": tp(48), "book_volume_unit": "手",
+            "quote_date": qdate,
             "received_at": dt.datetime.now().isoformat(timespec="seconds"),
             "bids": bids_t, "asks": asks_t, "source": "tencent",
         }
@@ -8367,6 +8370,7 @@ class AutoAnalysisService:
         self._last_cycle_at: str = ""
         self._health_cache: Optional[Tuple[float, bool, Dict[str, Any]]] = None
         self._price_pos_cache: Optional[Tuple[float, str, Dict[str, Any]]] = None
+        self._price_freq_cache: Optional[Tuple[float, Dict[str, Any]]] = None
 
     def start(self) -> None:
         if self._thread is not None and self._thread.is_alive():
@@ -8705,6 +8709,21 @@ class AutoAnalysisService:
             self._price_pos_cache = (time.monotonic(), start_s, rep)
         return {**rep, "cached": False}
 
+    def get_price_frequencies(self, force: bool = False) -> Dict[str, Any]:
+        """基于已预计算的6年价格频率基线，仅拉取今日现价增量匹配所处价格带（带30秒缓存）。"""
+        now_m = time.monotonic()
+        with self._lock:
+            cached = self._price_freq_cache
+            pool = list(self.codes) or (list(USER_WATCHLIST_CODES) + list(USER_ETF_CODES))
+        if not force and cached is not None:
+            ts, data = cached
+            if (now_m - ts) < 30.0:
+                return {**data, "cached": True}
+        rep = watchlist_price_frequencies(codes=pool, use_live=True)
+        with self._lock:
+            self._price_freq_cache = (time.monotonic(), rep)
+        return {**rep, "cached": False}
+
     def _run_loop(self) -> None:
         while not self._stop_event.is_set():
             self._wake_event.clear()
@@ -8803,6 +8822,7 @@ def _render_mobile_app_html(token_qs: str = "") -> str:
       <button class="sec" onclick="forceRefresh()">立即刷新</button>
       <a href="/widget{token_qs}" style="color:#60a5fa;font-size:12px;text-decoration:none">同花顺浮窗↗</a>
       <a href="/price_pos{token_qs}" style="color:#f59e0b;font-size:12px;text-decoration:none">2019~2026排位指针↗</a>
+      <a href="/price_freq{token_qs}" style="color:#34d399;font-size:12px;text-decoration:none">6年股价频率表↗</a>
       <a href="/orderbook_eval{token_qs}" style="color:#38bdf8;font-size:12px;text-decoration:none">盘口回放准确率↗</a>
     </div>
     <div id="chips" class="chips" style="margin-top:8px"></div>
@@ -8836,6 +8856,22 @@ def _render_mobile_app_html(token_qs: str = "") -> str:
       </div>
     </div>
     <div id="pricePosBox" class="muted" style="margin-top:6px">正在计算 2019 年至今每日收盘价排序位置与实时指针...</div>
+  </div>
+
+  <div class="card">
+    <div class="row">
+      <b>📊 近6年股价出现频率分布表（基于已算好6年基线 · 仅重算今日现价范围）</b>
+      <div>
+        <select id="pfSort" onchange="renderPriceFreq()">
+          <option value="code">代码升序</option>
+          <option value="cur_pct_asc">现价带占比 低→高(稀缺)</option>
+          <option value="cur_pct_desc">现价带占比 高→低(高频)</option>
+        </select>
+        <button class="sec" onclick="loadPriceFreq(true)">刷新今日范围</button>
+        <a href="/price_freq{token_qs}" style="color:#34d399;font-size:12px;text-decoration:none;margin-left:4px">独立全屏表↗</a>
+      </div>
+    </div>
+    <div id="priceFreqBox" class="muted" style="margin-top:6px">正在加载 6 年股价频率基线并匹配今日现价范围...</div>
   </div>
 
   <div class="card">
@@ -9337,8 +9373,40 @@ async function loadPricePos(force=false) {{
     box.textContent = '股价排位加载失败: ' + e;
   }}
 }}
+window._pfData = null;
+function renderPriceFreq() {{
+  const box = document.getElementById('priceFreqBox');
+  if (!box || !window._pfData) return;
+  const d = window._pfData, s = d.summary || {{}};
+  const mode = (document.getElementById('pfSort') || {{value:'code'}}).value;
+  let rows = (d.rows || []).slice();
+  if (mode === 'cur_pct_asc') rows.sort((a,b) => a.cur_bin_pct - b.cur_bin_pct || a.code.localeCompare(b.code));
+  else if (mode === 'cur_pct_desc') rows.sort((a,b) => b.cur_bin_pct - a.cur_bin_pct || a.code.localeCompare(b.code));
+  else rows.sort((a,b) => a.code.localeCompare(b.code));
+  const trs = rows.map(x => {{
+    const sameTag = x.in_peak_bin ? ' <span style="color:#34d399;font-weight:700">[就在最高频带]</span>' : '';
+    return `<tr><td><b>${{x.code}}</b></td><td><button class="chip" style="padding:2px 6px" onclick="pickCode('${{x.code}}')">${{x.name}}</button></td>` +
+      `<td>${{x.n_days}}</td><td>${{x.range_6y}}</td><td><b>${{x.current_price_str}}</b></td>` +
+      `<td>${{x.mode_str}}</td><td>${{x.peak_bin_str}}</td><td>${{x.cur_bin_str}}${{sameTag}}</td></tr>`;
+  }}).join('');
+  box.innerHTML = `<div class="row"><span>基线 <b>${{s.baseline_range || '-'}}</b> · 今日现价日期 <b>${{s.as_of || '-'}}</b> · 标的 <b>${{s.n_scored || 0}}</b> 只（含现价正处于最高频中枢 <b>${{s.in_peak_count || 0}}</b> 只）</span></div>` +
+    `<div style="max-height:420px;overflow-y:auto;margin-top:6px"><table><tr><th>代码</th><th>名称</th><th>样本天数</th><th>6年区间(低~高)</th><th>现价(${{s.price_mmdd || '-'}})</th><th>最高频单价(众数)</th><th>6年最高频价格带(天数/占比)</th><th>现价所在价格带(天数/占比)</th></tr>${{trs}}</table></div>` +
+    `<div class="muted" style="margin-top:4px;font-size:11px">⚠ ${{d.disclaimer || ''}}</div>`;
+}}
+async function loadPriceFreq(force=false) {{
+  const box = document.getElementById('priceFreqBox');
+  if (!box) return;
+  try {{
+    const r = await fetch(apiUrl('/api/price_freq', force ? 'force=1' : ''));
+    window._pfData = await r.json();
+    renderPriceFreq();
+  }} catch (e) {{
+    box.textContent = '6年股价频率表加载失败: ' + e;
+  }}
+}}
 refresh();
 setTimeout(() => loadPricePos(false), 600);
+setTimeout(() => loadPriceFreq(false), 750);
 setTimeout(loadEval, 900);
 setTimeout(loadMood, 1100);
 setTimeout(() => loadHealth(false, false), 1400);
@@ -9385,7 +9453,7 @@ def _render_mobile_widget_html(token_qs: str = "") -> str:
   <div class="top" id="sub"><span class="mu">等待实时数据...</span></div>
   <div class="top" style="margin-top:3px">
     <div class="mu" id="foot">仅供参考·非买卖信号</div>
-    <div><a href="/{token_qs}" style="color:#60a5fa;font-size:11px;text-decoration:none;margin-right:6px">看板↗</a><a href="/price_pos{token_qs}" style="color:#f59e0b;font-size:11px;text-decoration:none;margin-right:6px">排位↗</a><a href="/orderbook_eval{token_qs}" style="color:#38bdf8;font-size:11px;text-decoration:none">实测↗</a></div>
+    <div><a href="/{token_qs}" style="color:#60a5fa;font-size:11px;text-decoration:none;margin-right:6px">看板↗</a><a href="/price_pos{token_qs}" style="color:#f59e0b;font-size:11px;text-decoration:none;margin-right:6px">排位↗</a><a href="/price_freq{token_qs}" style="color:#34d399;font-size:11px;text-decoration:none;margin-right:6px">频率表↗</a><a href="/orderbook_eval{token_qs}" style="color:#38bdf8;font-size:11px;text-decoration:none">实测↗</a></div>
   </div>
   <div id="wpp" class="mu" style="margin-top:3px;display:none"></div>
 </div>
@@ -9585,6 +9653,15 @@ class MobileWebServer:
                     if parsed.path == "/price_pos":
                         self._send(200, "text/html; charset=utf-8",
                                    price_percentile_report_html(rep).encode("utf-8"))
+                    else:
+                        self._send(200, "application/json; charset=utf-8",
+                                   json.dumps(rep, ensure_ascii=False).encode("utf-8"))
+                elif parsed.path in ("/api/price_freq", "/price_freq"):
+                    frc = (qs.get("force") or ["0"])[0].strip().lower() in ("1", "true", "yes")
+                    rep = parent.service.get_price_frequencies(force=frc)
+                    if parsed.path == "/price_freq":
+                        self._send(200, "text/html; charset=utf-8",
+                                   price_freq_report_html(rep).encode("utf-8"))
                     else:
                         self._send(200, "application/json; charset=utf-8",
                                    json.dumps(rep, ensure_ascii=False).encode("utf-8"))
@@ -12054,6 +12131,7 @@ if HAS_PYSIDE6:
             self.tabs.addTab(self._build_batch_tab(), "批量扫描")
             # 自选股票：持久保存关注的分组股票，一键批量预测+看每只的真实特征数据集
             self.tabs.addTab(self._build_watchlist_tab(), "自选股票")
+            self.tabs.addTab(self._build_price_freq_tab(), "6年股价频率")
             # 全局模型(多期限)：把一批股票池化成"多期限×多目标"数据集(可在软件里看)，训练+冻结，加载即预测
             self.tabs.addTab(self._build_global_model_tab(), "全局模型(多期限)")
             # 强化学习交易：DQN 智能体学"买/卖/持"而非预测价格，独立测试段对比买入持有基准
@@ -12076,7 +12154,7 @@ if HAS_PYSIDE6:
                 ("预测板块", ["预测结果对比图", "未来预测图", "策略回测"]),
                 ("机器学习板块", ["机器学习内部", "全局模型(多期限)"]),
                 ("精度评估板块", ["指标结果表格", "预测跟踪", "综合报告"]),
-                ("实盘操作板块", ["实时监控", "尾盘选股", "监管披露观察", "模拟交易", "批量扫描", "自选股票", "强化学习交易", "投资流派视角", "组合与仓位", "异动避雷", "价值周期体检", "暴跌抄反弹"]),
+                ("实盘操作板块", ["6年股价频率", "实时监控", "尾盘选股", "监管披露观察", "模拟交易", "批量扫描", "自选股票", "强化学习交易", "投资流派视角", "组合与仓位", "异动避雷", "价值周期体检", "暴跌抄反弹"]),
                 ("日志板块", ["运行日志", "操作日志"]),
             ]
             self._tab_name_to_index = {self.tabs.tabText(i): i for i in range(self.tabs.count())}
@@ -12334,6 +12412,8 @@ if HAS_PYSIDE6:
                             btn.setChecked(n == name)
                 if name == "预测跟踪":
                     self._auto_select_best_da(notify=False)
+                elif name == "6年股价频率":
+                    self._refresh_price_freq_tab(use_live=False)
             except Exception:
                 pass
 
@@ -15114,6 +15194,79 @@ if HAS_PYSIDE6:
                     dlg.exec()
                 except Exception as e:
                     self._gm_logmsg(f"图已保存: {png}（内嵌显示失败: {e}）")
+
+        def _build_price_freq_tab(self) -> QWidget:
+            """直接展示近6年每只自选股价格出现频率8列表格（基于已算好基线，仅增量重算今日现价范围）。"""
+            panel = QWidget()
+            lay = QVBoxLayout(panel)
+            top = QHBoxLayout()
+            self.pf_info_lbl = QLabel("加载 6 年基线中（点击右侧按钮可拉取今日实盘价重算所在区间）...")
+            self.pf_info_lbl.setWordWrap(True)
+            top.addWidget(self.pf_info_lbl, stretch=1)
+            btn_live = QPushButton("⚡ 刷新今日现价范围")
+            btn_live.setStyleSheet("font-weight:bold;padding:6px 10px;background:#059669;color:white;")
+            btn_live.clicked.connect(lambda: self._refresh_price_freq_tab(use_live=True))
+            top.addWidget(btn_live)
+            btn_web = QPushButton("🌐 浏览器打开独立表格")
+            btn_web.clicked.connect(self._open_price_freq_html)
+            top.addWidget(btn_web)
+            lay.addLayout(top)
+
+            self.pf_table = QTableWidget()
+            self.pf_table.setAlternatingRowColors(True)
+            self.pf_table.setEditTriggers(QTableWidget.NoEditTriggers)
+            self.pf_table.setSortingEnabled(True)
+            lay.addWidget(self.pf_table, stretch=1)
+            QTimer.singleShot(400, lambda: self._refresh_price_freq_tab(use_live=False))
+            return panel
+
+        def _open_price_freq_html(self):
+            try:
+                import webbrowser, pathlib
+                rep = watchlist_price_frequencies(use_live=False)
+                out = os.path.join(BASE_DIR, "2020_2026_6年股价频率表.html")
+                with open(out, "w", encoding="utf-8") as fh:
+                    fh.write(price_freq_report_html(rep))
+                webbrowser.open(pathlib.Path(out).resolve().as_uri())
+            except Exception as exc:
+                QMessageBox.warning(self, "导出失败", str(exc))
+
+        def _refresh_price_freq_tab(self, use_live: bool = False):
+            try:
+                rep = watchlist_price_frequencies(use_live=use_live)
+                s = rep.get("summary") or {}
+                rows = rep.get("rows") or []
+                mmdd = s.get("price_mmdd") or "-"
+                self.pf_info_lbl.setText(
+                    f"基线 {s.get('baseline_range', '-')} ｜ 现价截至 {s.get('as_of', '-')} ｜ "
+                    f"实盘 {s.get('live_count', 0)}/{s.get('n_scored', 0)} 只 ｜ "
+                    f"踩中最高频中枢 {s.get('in_peak_count', 0)} 只 ｜ 稀缺区(≤10%) {s.get('rare_zone_count', 0)} 只"
+                )
+                headers = ["代码", "名称", "样本天数", "6年区间(低~高)", f"现价({mmdd})",
+                           "最高频单价(众数)", "6年最高频价格带(天数/占比)", "现价所在价格带(天数/占比)"]
+                self.pf_table.setSortingEnabled(False)
+                self.pf_table.setColumnCount(len(headers))
+                self.pf_table.setHorizontalHeaderLabels(headers)
+                self.pf_table.setRowCount(len(rows))
+                for ri, r in enumerate(rows):
+                    cur_txt = r["cur_bin_str"] + (" ★中枢" if r.get("in_peak_bin") else "")
+                    vals = [
+                        r["code"], r["name"], str(r["n_days"]), r["range_6y"],
+                        r["current_price_str"], r["mode_str"], r["peak_bin_str"], cur_txt
+                    ]
+                    for ci, val in enumerate(vals):
+                        it = QTableWidgetItem(val)
+                        if ci in (2, 4):
+                            it.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+                        if ci == 7 and r.get("in_peak_bin"):
+                            it.setForeground(QColor("#059669"))
+                        elif ci == 7 and float(r.get("cur_bin_pct", 100.0)) <= 10.0:
+                            it.setForeground(QColor("#d97706"))
+                        self.pf_table.setItem(ri, ci, it)
+                self.pf_table.resizeColumnsToContents()
+                self.pf_table.setSortingEnabled(True)
+            except Exception as exc:
+                self.pf_info_lbl.setText(f"加载 6 年股价频率失败：{exc}")
 
         def _build_watchlist_tab(self) -> QWidget:
             panel = QWidget()
@@ -20949,6 +21102,7 @@ def price_percentile_report_html(rep: Dict[str, Any]) -> str:
       <button onclick="sortCards('asc')">排位 低→高</button>
       <button class="sec" onclick="sortCards('desc')">排位 高→低</button>
       <button class="sec" onclick="sortCards('range')">区间% 低→高</button>
+      <a href="/price_freq" style="background:#059669;color:#fff;border-radius:8px;padding:5px 10px;text-decoration:none;font-size:12px">6年股价频率表↗</a>
     </div>
   </div>
   <div class="bchips">{buckets_html}</div>
@@ -21031,6 +21185,410 @@ def format_price_pos_markdown(rep: Dict[str, Any]) -> str:
 
     lines.extend(["", f"> ⚠ {rep.get('disclaimer', '')}"])
     return "\n".join(lines)
+
+
+PRICE_FREQ_BASELINE_FILE: str = os.path.join(BASE_DIR, "price_freq_6y_baseline.json")
+
+
+def _compute_6y_freq_from_series(code: str, name: str, dates: List[str], closes: List[float],
+                                 last_price_override: Optional[float] = None) -> Optional[Dict[str, Any]]:
+    """根据已截取的近6年(约1454日)前复权收盘价序列，构建单只标的6年价格频率基线结构。"""
+    if not closes:
+        return None
+    dec = 3 if StockDataFetcher._is_etf_code(code) else 2
+    n_days = len(closes)
+    rounded = [round(float(c), dec) for c in closes]
+    p_min = round(float(min(closes)), dec)
+    p_max = round(float(max(closes)), dec)
+    span = float(max(closes) - min(closes))
+    if span <= 0:
+        span = 10 ** (-dec)
+    step = span / 10.0
+
+    from collections import Counter as _Counter
+    cnt = _Counter(rounded)
+    exact_counts = {f"{k:.{dec}f}": int(v) for k, v in sorted(cnt.items())}
+    mode_p, mode_d = sorted(cnt.items(), key=lambda kv: (-kv[1], kv[0]))[0]
+    mode_pct = round(mode_d / n_days * 100.0, 2)
+
+    bins: List[Dict[str, Any]] = []
+    for i in range(10):
+        lo = min(closes) + i * step
+        hi = min(closes) + (i + 1) * step if i < 9 else max(closes)
+        bins.append({"idx": i + 1, "lo": round(lo, dec), "hi": round(hi, dec), "days": 0, "pct": 0.0})
+    for c in closes:
+        b = int((c - min(closes)) / step) if span > 0 else 0
+        b = max(0, min(9, b))
+        bins[b]["days"] += 1
+    for b in bins:
+        b["pct"] = round(b["days"] / n_days * 100.0, 1)
+    peak_bin = max(bins, key=lambda x: x["days"])
+
+    return {
+        "code": code,
+        "name": name,
+        "dec": dec,
+        "first_date": dates[0],
+        "last_date": dates[-1],
+        "n_days": n_days,
+        "last_price": round(float(last_price_override if last_price_override is not None else rounded[-1]), dec),
+        "p_min": p_min,
+        "p_max": p_max,
+        "mode_price": mode_p,
+        "mode_days": int(mode_d),
+        "mode_pct": mode_pct,
+        "peak_bin": {
+            "idx": peak_bin["idx"], "lo": peak_bin["lo"], "hi": peak_bin["hi"],
+            "days": peak_bin["days"], "pct": peak_bin["pct"],
+        },
+        "bins": bins,
+        "exact_counts": exact_counts,
+    }
+
+
+def build_price_freq_baseline(codes: Optional[List[str]] = None,
+                              start_date: Optional[str] = None,
+                              root: Optional[str] = None,
+                              out_path: Optional[str] = None) -> Dict[str, Any]:
+    """从本地近6年日线 CSV 构建一次并固化 6 年价格频率基线文件（后续日常仅需增量匹配今日现价）。"""
+    pool = [str(c).strip() for c in (codes or (list(USER_WATCHLIST_CODES) + list(USER_ETF_CODES))) if str(c).strip()]
+    root = root or StockDataFetcher._resolve_local_root()
+    if start_date is None:
+        anchor = dt.date.today()
+        try:
+            start_dt = anchor.replace(year=anchor.year - 6)
+        except ValueError:
+            start_dt = anchor - dt.timedelta(days=365 * 6 + 1)
+        start_date = start_dt.strftime("%Y-%m-%d")
+    start_s = f"{start_date[0:4]}-{start_date[4:6]}-{start_date[6:8]}" if len(start_date) == 8 and start_date.isdigit() else str(start_date)
+
+    stocks_map: Dict[str, Dict[str, Any]] = {}
+    fetcher = StockDataFetcher()
+    for code in pool:
+        df = None
+        nm = STOCK_NAME_OVERRIDES.get(code, code)
+        if root:
+            d_loc, _ = _mh_load_local_rich(code, root)
+            if d_loc is not None and len(d_loc) >= 5:
+                df = d_loc
+                if "name" in d_loc.columns and len(d_loc):
+                    nm = str(d_loc["name"].iloc[-1])
+        if df is None:
+            try:
+                df = fetcher.fetch(code, start_s.replace("-", ""), dt.date.today().strftime("%Y%m%d"))
+            except Exception:
+                df = None
+        if df is None or len(df) == 0 or "close" not in df.columns:
+            continue
+        sub = df.copy()
+        sub["date_str"] = pd.to_datetime(sub["date"]).dt.strftime("%Y-%m-%d")
+        sub = sub[sub["date_str"] >= start_s].sort_values("date_str")
+        sub = sub.dropna(subset=["close"])
+        if len(sub) == 0:
+            continue
+        item = _compute_6y_freq_from_series(
+            code, nm, sub["date_str"].tolist(), [float(v) for v in sub["close"].tolist()]
+        )
+        if item is not None:
+            stocks_map[code] = item
+
+    first_dates = [v["first_date"] for v in stocks_map.values() if v.get("first_date")]
+    last_dates = [v["last_date"] for v in stocks_map.values() if v.get("last_date")]
+    baseline = {
+        "meta": {
+            "start_date": start_s,
+            "first_date": min(first_dates) if first_dates else start_s,
+            "last_date": max(last_dates) if last_dates else dt.date.today().strftime("%Y-%m-%d"),
+            "n_stocks": len(stocks_map),
+            "built_at": dt.datetime.now().isoformat(timespec="seconds"),
+        },
+        "stocks": stocks_map,
+    }
+    target = out_path or PRICE_FREQ_BASELINE_FILE
+    if target:
+        parent = os.path.dirname(os.path.abspath(target))
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        with open(target, "w", encoding="utf-8") as fh:
+            json.dump(baseline, fh, ensure_ascii=False, separators=(",", ":"))
+    return baseline
+
+
+def watchlist_price_frequencies(codes: Optional[List[str]] = None,
+                                use_live: bool = True,
+                                baseline_path: Optional[str] = None,
+                                rebuild: bool = False) -> Dict[str, Any]:
+    """基于已预计算的6年价格频率基线，仅拉取今日最新报价并重算今日股价所处价格带（毫秒级完成）。"""
+    pool = [str(c).strip() for c in (codes or (list(USER_WATCHLIST_CODES) + list(USER_ETF_CODES))) if str(c).strip()]
+    bpath = baseline_path or PRICE_FREQ_BASELINE_FILE
+    baseline: Optional[Dict[str, Any]] = None
+    if not rebuild and os.path.exists(bpath):
+        try:
+            with open(bpath, "r", encoding="utf-8") as fh:
+                baseline = json.load(fh)
+        except Exception:
+            baseline = None
+    if baseline is None or not (baseline.get("stocks") or {}):
+        baseline = build_price_freq_baseline(codes=pool, out_path=bpath)
+
+    stocks_map = baseline.get("stocks") or {}
+    meta = baseline.get("meta") or {}
+
+    live_quotes: Dict[str, Dict[str, Any]] = {}
+    if use_live and pool:
+        try:
+            batch = StockDataFetcher.fetch_realtime_batch(pool, include_indices=False)
+            live_quotes = batch.get("quotes") or {}
+        except Exception:
+            live_quotes = {}
+
+    rows: List[Dict[str, Any]] = []
+    live_dates: List[str] = []
+    for code in sorted(pool):
+        b = stocks_map.get(code)
+        if b is None:
+            continue
+        dec = int(b.get("dec", 2))
+        n_days = int(b.get("n_days", 0))
+        bins = [dict(x) for x in (b.get("bins") or [])]
+        if not bins or n_days <= 0:
+            continue
+        p_min = float(b["p_min"])
+        p_max = float(b["p_max"])
+        mode_price = float(b["mode_price"])
+        mode_days = int(b["mode_days"])
+        mode_pct = float(b["mode_pct"])
+        base_last_date = str(b.get("last_date") or "")
+
+        q = live_quotes.get(code) or {}
+        cur_p = q.get("price")
+        is_live = False
+        qdate = str(q.get("quote_date") or "").strip()
+        if not qdate:
+            rc = str(q.get("received_at") or "").strip()[:10]
+            if len(rc) == 10:
+                qdate = rc
+        if cur_p is not None and float(cur_p) > 0:
+            cur_price = round(float(cur_p), dec)
+            is_live = True
+            price_date = qdate or base_last_date
+        else:
+            cur_price = round(float(b.get("last_price", mode_price)), dec)
+            price_date = base_last_date
+
+        # 判断今日报价是否属于基线之后的新交易日（防止周末/盘后重复计+1天）
+        is_new_day = bool(is_live and qdate and base_last_date and qdate > base_last_date)
+        disp_days = n_days + (1 if is_new_day else 0)
+        disp_min = min(p_min, cur_price) if is_new_day else p_min
+        disp_max = max(p_max, cur_price) if is_new_day else p_max
+
+        # 仅需重算今天股价落在哪一档价格区间
+        cur_idx = 0
+        breakout_note = ""
+        if cur_price < float(bins[0]["lo"]):
+            cur_idx = 0
+            breakout_note = "破6年低"
+        elif cur_price > float(bins[-1]["hi"]):
+            cur_idx = len(bins) - 1
+            breakout_note = "创6年高"
+        else:
+            for bi, bn in enumerate(bins):
+                if float(bn["lo"]) - 1e-9 <= cur_price <= float(bn["hi"]) + 1e-9:
+                    cur_idx = bi
+                    break
+                if bi == len(bins) - 1:
+                    cur_idx = bi
+
+        exact_counts = b.get("exact_counts") or {}
+        cur_key = f"{cur_price:.{dec}f}"
+        if is_new_day:
+            bins[cur_idx]["days"] = int(bins[cur_idx]["days"]) + 1
+            cur_exact_days = int(exact_counts.get(cur_key, 0)) + 1
+            if cur_exact_days > mode_days:
+                mode_price = cur_price
+                mode_days = cur_exact_days
+            elif cur_exact_days == mode_days and cur_price < mode_price:
+                mode_price = cur_price
+            mode_pct = round(mode_days / disp_days * 100.0, 2)
+        else:
+            cur_exact_days = int(exact_counts.get(cur_key, 0))
+
+        for bn in bins:
+            bn["pct"] = round(int(bn["days"]) / disp_days * 100.0, 1)
+
+        peak_bin = max(bins, key=lambda x: int(x["days"]))
+        cur_bin = bins[cur_idx]
+        cur_bin_range = f"{float(cur_bin['lo']):.{dec}f}~{float(cur_bin['hi']):.{dec}f}"
+        peak_bin_range = f"{float(peak_bin['lo']):.{dec}f}~{float(peak_bin['hi']):.{dec}f}"
+        cur_bin_str = f"{cur_bin_range} ({int(cur_bin['days'])}天/{float(cur_bin['pct']):.1f}%)" + (f" [{breakout_note}]" if breakout_note else "")
+        peak_bin_str = f"{peak_bin_range} ({int(peak_bin['days'])}天/{float(peak_bin['pct']):.1f}%)"
+        mode_str = f"{mode_price:.{dec}f} ({mode_days}天/{mode_pct:.2f}%)"
+        range_6y = f"{disp_min:.{dec}f}~{disp_max:.{dec}f}"
+        name_disp = STOCK_NAME_OVERRIDES.get(code) or str(q.get("name") or b.get("name") or code)
+        if price_date:
+            live_dates.append(price_date)
+
+        rows.append({
+            "code": code,
+            "name": name_disp,
+            "dec": dec,
+            "n_days": disp_days,
+            "first_date": b.get("first_date", meta.get("first_date", "")),
+            "price_date": price_date,
+            "is_live": is_live,
+            "is_new_day": is_new_day,
+            "current_price": cur_price,
+            "current_price_str": f"{cur_price:.{dec}f}",
+            "pct_chg": round(float(q["pct"]), 2) if q.get("pct") is not None else None,
+            "range_6y": range_6y,
+            "p_min": disp_min,
+            "p_max": disp_max,
+            "mode_price": mode_price,
+            "mode_days": mode_days,
+            "mode_pct": mode_pct,
+            "mode_str": mode_str,
+            "cur_exact_days": cur_exact_days,
+            "peak_bin_str": peak_bin_str,
+            "peak_bin_pct": float(peak_bin["pct"]),
+            "cur_bin_str": cur_bin_str,
+            "cur_bin_pct": float(cur_bin["pct"]),
+            "cur_bin_idx": int(cur_bin["idx"]),
+            "in_peak_bin": bool(int(cur_bin["idx"]) == int(peak_bin["idx"])),
+            "breakout_note": breakout_note,
+            "bins": bins,
+        })
+
+    as_of = max(live_dates) if live_dates else str(meta.get("last_date") or dt.date.today().strftime("%Y-%m-%d"))
+    mmdd = as_of[5:10] if len(as_of) >= 10 else as_of
+    summary = {
+        "n_total": len(pool),
+        "n_scored": len(rows),
+        "baseline_range": f"{meta.get('first_date', '2020-12-07')} ~ {meta.get('last_date', as_of)}",
+        "as_of": as_of,
+        "price_mmdd": mmdd,
+        "live_count": int(sum(1 for r in rows if r.get("is_live"))),
+        "in_peak_count": int(sum(1 for r in rows if r.get("in_peak_bin"))),
+        "rare_zone_count": int(sum(1 for r in rows if float(r.get("cur_bin_pct", 100.0)) <= 10.0)),
+    }
+    return {
+        "summary": summary,
+        "rows": rows,
+        "disclaimer": "近6年价格出现频率基于前复权历史收盘价统计，现价所在范围仅增量匹配今日实盘；高频区≠支撑位、稀缺区≠必跌/必涨，不构成买卖建议、盈亏自负。",
+    }
+
+
+def format_price_freq_markdown(rep: Dict[str, Any]) -> str:
+    """将 6 年股价频率表格式化为与看板/截图完全一致的 8 列 Markdown（供 GitHub 每日推送与微信/Summary使用）。"""
+    s = rep.get("summary") or {}
+    rows = rep.get("rows") or []
+    mmdd = s.get("price_mmdd") or "-"
+    lines = [
+        f"## 📊 近6年自选股价出现频率表 · 现价截至 {s.get('as_of', '-')}",
+        f"- **已算好基线**：`{s.get('baseline_range', '-')}` ｜ **增量匹配实盘**：`{s.get('live_count', 0)}/{s.get('n_scored', 0)}` 只",
+        f"- **踩在6年最高频中枢带**：`{s.get('in_peak_count', 0)}` 只 ｜ **位于稀缺低频带(≤10%)**：`{s.get('rare_zone_count', 0)}` 只",
+        "",
+        f"| 代码 | 名称 | 样本天数 | 6年区间(低~高) | 现价({mmdd}) | 最高频单价(众数) | 6年最高频价格带(天数/占比) | 现价所在价格带(天数/占比) |",
+        "|---|---|---:|---|---:|---|---|---|",
+    ]
+    for r in rows:
+        tag = " ★中枢" if r.get("in_peak_bin") else ""
+        lines.append(
+            f"| {r['code']} | {r['name']} | {r['n_days']} | {r['range_6y']} | {r['current_price_str']} | "
+            f"{r['mode_str']} | {r['peak_bin_str']} | {r['cur_bin_str']}{tag} |"
+        )
+    lines.extend(["", f"> ⚠ {rep.get('disclaimer', '')}"])
+    return "\n".join(lines)
+
+
+def price_freq_report_html(rep: Dict[str, Any]) -> str:
+    """生成一眼可见的 8 列暗黑主题 6 年股价频率表独立 HTML（点击行可展开10档直方图）。"""
+    import html as _html
+    s = rep.get("summary") or {}
+    rows = rep.get("rows") or []
+    mmdd = _html.escape(str(s.get("price_mmdd") or "-"))
+    data_json = json.dumps(rows, ensure_ascii=False)
+    disc = _html.escape(str(rep.get("disclaimer") or ""))
+    return f"""<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>近6年自选股价出现频率分布表</title>
+<style>
+  body {{ margin:0; padding:14px; background:#0b0e14; color:#e5e7eb; font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif; font-size:13px; }}
+  .wrap {{ max-width:1320px; margin:0 auto; }}
+  .hdr {{ background:#131722; border:1px solid #262c3a; border-radius:10px; padding:12px 14px; margin-bottom:10px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; }}
+  input, select {{ background:#0b0e14; color:#f3f4f6; border:1px solid #374151; border-radius:6px; padding:5px 8px; font-size:12px; }}
+  button, a.btn {{ background:#2563eb; color:#fff; border:none; border-radius:6px; padding:5px 10px; font-size:12px; cursor:pointer; text-decoration:none; }}
+  table {{ width:100%; border-collapse:collapse; background:#11141d; border:1px solid #262c3a; border-radius:10px; overflow:hidden; }}
+  th, td {{ padding:8px 10px; border-bottom:1px solid #202532; text-align:left; white-space:nowrap; }}
+  th {{ background:#171b26; color:#9ca3af; font-weight:600; position:sticky; top:0; }}
+  tr:hover {{ background:#1b2232; cursor:pointer; }}
+  .num {{ text-align:right; font-variant-numeric:tabular-nums; }}
+  .peak {{ color:#34d399; font-weight:700; }}
+  .rare {{ color:#f59e0b; }}
+  .drawer {{ background:#131722; border:1px solid #2e3748; border-radius:10px; padding:12px 14px; margin-top:10px; display:none; }}
+  .brow {{ display:grid; grid-template-columns:135px 1fr 110px; gap:8px; align-items:center; margin:5px 0; font-size:12px; }}
+  .btrack {{ height:16px; background:#0b0e14; border-radius:5px; overflow:hidden; border:1px solid #262c3a; }}
+  .bfill {{ height:100%; background:#3b82f6; }} .bfill.peak {{ background:#10b981; }} .bfill.cur {{ background:#f59e0b; }}
+</style></head><body><div class="wrap">
+<div class="hdr">
+  <div><b style="font-size:16px">📊 近6年自选股价出现频率分布表</b>
+    <span style="color:#9ca3af;margin-left:8px">基线 {_html.escape(str(s.get("baseline_range","-")))} ｜ 今日范围截至 {_html.escape(str(s.get("as_of","-")))} ｜ 实盘 {s.get("live_count",0)}/{s.get("n_scored",0)} 只</span>
+  </div>
+  <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+    <input id="q" placeholder="筛选代码/名称" oninput="render()">
+    <select id="sm" onchange="render()">
+      <option value="code">代码升序</option>
+      <option value="cur_asc">现价带占比 低→高</option>
+      <option value="cur_desc">现价带占比 高→低</option>
+    </select>
+    <a class="btn" style="background:#334155" href="/price_pos">排位指针↗</a>
+    <a class="btn" style="background:#334155" href="/">实时看板↗</a>
+  </div>
+</div>
+<div style="overflow-x:auto">
+<table><thead><tr>
+  <th>代码</th><th>名称</th><th class="num">样本天数</th><th>6年区间(低~高)</th>
+  <th class="num">现价({mmdd})</th><th>最高频单价(众数)</th><th>6年最高频价格带(天数/占比)</th><th>现价所在价格带(天数/占比)</th>
+</tr></thead><tbody id="tb"></tbody></table>
+</div>
+<div id="drawer" class="drawer"></div>
+<div style="color:#9ca3af;font-size:11px;margin-top:8px">⚠ {disc}</div>
+</div>
+<script>
+const ROWS = {data_json};
+function showBins(code) {{
+  const r = ROWS.find(x => x.code === code);
+  if (!r) return;
+  const maxD = Math.max(...(r.bins || []).map(b => b.days), 1);
+  const peakIdx = r.bins.reduce((a,b) => b.days > a.days ? b : a, r.bins[0]).idx;
+  const bars = r.bins.map(b => {{
+    const w = (b.days / maxD * 100).toFixed(1);
+    const isCur = b.idx === r.cur_bin_idx, isPk = b.idx === peakIdx;
+    const cls = isCur ? 'cur' : (isPk ? 'peak' : '');
+    const tag = isCur ? ' ★现价' : (isPk ? ' 🔥最高频' : '');
+    return `<div class="brow"><div>${{Number(b.lo).toFixed(r.dec)}} ~ ${{Number(b.hi).toFixed(r.dec)}}</div>` +
+      `<div class="btrack"><div class="bfill ${{cls}}" style="width:${{w}}%"></div></div>` +
+      `<div>${{b.days}}天 (${{Number(b.pct).toFixed(1)}}%)${{tag}}</div></div>`;
+  }}).join('');
+  const d = document.getElementById('drawer');
+  d.style.display = 'block';
+  d.innerHTML = `<div style="margin-bottom:8px"><b>${{r.code}} ${{r.name}}</b> · 10档价格带详情（金色=现价 ${{r.current_price_str}} 所在档，绿色=6年最高频中枢）</div>${{bars}}`;
+}}
+function render() {{
+  const q = (document.getElementById('q').value || '').trim().toLowerCase();
+  const sm = document.getElementById('sm').value;
+  let arr = ROWS.filter(r => !q || r.code.includes(q) || r.name.toLowerCase().includes(q));
+  arr.sort((a,b) => sm==='cur_asc' ? a.cur_bin_pct-b.cur_bin_pct : (sm==='cur_desc' ? b.cur_bin_pct-a.cur_bin_pct : a.code.localeCompare(b.code)));
+  document.getElementById('tb').innerHTML = arr.map(r => {{
+    const cls = r.in_peak_bin ? 'peak' : (r.cur_bin_pct <= 10 ? 'rare' : '');
+    const tag = r.in_peak_bin ? ' ★' : '';
+    return `<tr onclick="showBins('${{r.code}}')"><td>${{r.code}}</td><td>${{r.name}}</td><td class="num">${{r.n_days}}</td>` +
+      `<td>${{r.range_6y}}</td><td class="num"><b>${{r.current_price_str}}</b></td>` +
+      `<td>${{r.mode_str}}</td><td>${{r.peak_bin_str}}</td><td class="${{cls}}">${{r.cur_bin_str}}${{tag}}</td></tr>`;
+  }}).join('');
+}}
+render();
+</script></body></html>"""
 
 
 # 多模型投票默认用的一批"快模型"(核方法/惰性/符号回归太慢，投票统计不必全上)
@@ -21492,6 +22050,14 @@ def _build_arg_parser() -> argparse.ArgumentParser:
                    help="配合 --price-pos 的可视化 HTML 输出路径(默认生成在项目根目录)")
     p.add_argument("--price-md", default="",
                    help="配合 --price-pos 的 Markdown 摘要输出路径(供 GitHub Actions 摘要等使用)")
+    p.add_argument("--price-freq", action="store_true",
+                   help="一眼输出近6年每只自选股价格出现频率表（基于已算好基线，仅增量重算今日现价所在范围）")
+    p.add_argument("--rebuild-freq-baseline", action="store_true",
+                   help="从本地6年CSV重建 price_freq_6y_baseline.json 基线（可单独用或配合 --price-freq）")
+    p.add_argument("--freq-md", default="",
+                   help="配合 --price-freq 的 Markdown 表格输出路径(供 GitHub 每日推送)")
+    p.add_argument("--freq-html", default="",
+                   help="配合 --price-freq 的独立 HTML 表格输出路径")
     return p
 
 
@@ -21918,6 +22484,56 @@ def main():
         if getattr(args, "push", "").strip():
             targets = [t.strip() for t in str(args.push).replace("\n", ";").split(";") if t.strip()]
             res_p = [_push_message(t, f"{sy}~2026股价排位 {summ['as_of']} · <10%共{summ['lt10_count']}只", md_txt) for t in targets]
+            print("推送结果: " + " | ".join(f"[{i+1}/{len(targets)}]{r}" for i, r in enumerate(res_p)))
+        if args.json:
+            with open(args.json, "w", encoding="utf-8") as fh:
+                json.dump(rep, fh, ensure_ascii=False, indent=2)
+            print(f"JSON 已写入: {args.json}")
+        return
+
+    # --price-freq / --rebuild-freq-baseline：近6年股价频率分布表（基于预计算基线，仅重算今日现价范围）
+    if getattr(args, "rebuild_freq_baseline", False) and not getattr(args, "price_freq", False):
+        codes = ([c.strip() for c in args.global_codes.split(",") if c.strip()]
+                 if args.global_codes else (list(USER_WATCHLIST_CODES) + list(USER_ETF_CODES)))
+        bl = build_price_freq_baseline(codes=codes)
+        print(f"6年价格频率基线已重建：{PRICE_FREQ_BASELINE_FILE}（{bl['meta']['n_stocks']}只 · {bl['meta']['first_date']} ~ {bl['meta']['last_date']}）")
+        return
+
+    if getattr(args, "price_freq", False):
+        codes = ([c.strip() for c in args.global_codes.split(",") if c.strip()]
+                 if args.global_codes else (list(USER_WATCHLIST_CODES) + list(USER_ETF_CODES)))
+        rep = watchlist_price_frequencies(
+            codes=codes, use_live=True, rebuild=bool(getattr(args, "rebuild_freq_baseline", False))
+        )
+        s = rep["summary"]
+        print("=" * 116)
+        print(f"📊 近6年自选股价出现频率分布表（基线 {s['baseline_range']} · 现价截至 {s['as_of']} · 实盘 {s['live_count']}/{s['n_scored']}只）")
+        print(f"   踩在6年最高频中枢带: {s['in_peak_count']}只 | 位于稀缺低频带(≤10%): {s['rare_zone_count']}只")
+        print("-" * 116)
+        print(f"{'代码':<8}{'名称':<10}{'天数':>5} {'6年区间(低~高)':<16}{'现价':>8}  {'最高频单价(众数)':<22}{'6年最高频价格带(天数/占比)':<26}{'现价所在价格带(天数/占比)'}")
+        for r in rep["rows"]:
+            tag = " ★" if r["in_peak_bin"] else ""
+            print(f"{r['code']:<8}{r['name'][:8]:<10}{r['n_days']:>5} {r['range_6y']:<16}{r['current_price_str']:>8}  "
+                  f"{r['mode_str']:<22}{r['peak_bin_str']:<26}{r['cur_bin_str']}{tag}")
+        print("=" * 116)
+        print("⚠ " + rep["disclaimer"])
+        html_out = (getattr(args, "freq_html", "") or os.path.join(BASE_DIR, "2020_2026_6年股价频率表.html")).strip()
+        if html_out:
+            with open(html_out, "w", encoding="utf-8") as fh:
+                fh.write(price_freq_report_html(rep))
+            print(f"可视化频率表网页已写入: {html_out}")
+        md_txt = format_price_freq_markdown(rep)
+        if getattr(args, "freq_md", "").strip():
+            fmd = args.freq_md.strip()
+            pdir = os.path.dirname(os.path.abspath(fmd))
+            if pdir:
+                os.makedirs(pdir, exist_ok=True)
+            with open(fmd, "w", encoding="utf-8") as fh:
+                fh.write(md_txt + "\n")
+            print(f"Markdown 频率表已写入: {fmd}")
+        if getattr(args, "push", "").strip():
+            targets = [t.strip() for t in str(args.push).replace("\n", ";").split(";") if t.strip()]
+            res_p = [_push_message(t, f"6年股价频率表 {s['as_of']} · 最高频中枢{s['in_peak_count']}只", md_txt) for t in targets]
             print("推送结果: " + " | ".join(f"[{i+1}/{len(targets)}]{r}" for i, r in enumerate(res_p)))
         if args.json:
             with open(args.json, "w", encoding="utf-8") as fh:
