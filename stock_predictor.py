@@ -22559,6 +22559,25 @@ def _compute_sh_market_guard(use_live: bool = True) -> Dict[str, Any]:
     return out
 
 
+def _calc_recent_atr14(code: str, ref_px: float) -> float:
+    """计算标的近14日ATR均值（本地CSV不可用时按3.2%日波幅回落）。"""
+    atr14 = float(ref_px) * 0.032
+    try:
+        root = StockDataFetcher._resolve_local_root()
+        if root:
+            dl, _ = _mh_load_local_rich(code, root)
+            if dl is not None and len(dl) >= 15:
+                sub = dl.sort_values("date").tail(15)
+                cs = sub["close"].astype(float).values
+                hs = sub["high"].astype(float).values if "high" in sub.columns else cs
+                ls = sub["low"].astype(float).values if "low" in sub.columns else cs
+                pc = np.concatenate([[cs[0]], cs[:-1]])
+                atr14 = float(np.mean(np.maximum(hs - ls, np.maximum(np.abs(hs - pc), np.abs(ls - pc)))[-14:]))
+    except Exception:
+        pass
+    return float(atr14)
+
+
 def evaluate_my_trading_rules(codes: Optional[List[str]] = None, start: str = "20190101",
                               use_live: bool = True, include_market_guard: bool = True) -> Dict[str, Any]:
     """按用户专属规则每天扫描：
@@ -22604,6 +22623,14 @@ def evaluate_my_trading_rules(codes: Optional[List[str]] = None, start: str = "2
         amt_trig = round(shares_trig * trig_px, 2)
         is_st = "ST" in str(r.get("name") or "").upper()
 
+        # 实证校准三层止损：收盘跌破 -2.5×ATR14(主结构止损，防盘中洗盘) + 盘中-12%(灾备硬底) + 10日时间止损
+        atr14 = _calc_recent_atr14(c, px)
+        stop_atr_now = round(max(0.01, px - 2.5 * atr14), 2)
+        stop_atr_pct_now = round((stop_atr_now / max(1e-6, px) - 1.0) * 100.0, 1)
+        stop_cat_now = round(px * 0.88, 2)
+        stop_atr_trig = round(max(0.01, trig_px - 2.5 * atr14), 2)
+        stop_cat_trig = round(trig_px * 0.88, 2)
+
         item = {
             "code": c,
             "name": r["name"],
@@ -22614,12 +22641,19 @@ def evaluate_my_trading_rules(codes: Optional[List[str]] = None, start: str = "2
             "n_days": r["n_days"],
             "min_price": r["min_price"],
             "max_price": r["max_price"],
+            "atr14": round(atr14, 3),
             "trigger_5pct_price": trig_px,
             "gap_to_drop5_pct": round(pct_f - (-5.0), 2),
             "shares_1w": shares_now,
             "est_amt_1w": amt_now,
             "rt_fee_yuan": rt_fee_now,
             "rt_fee_pct": rt_fee_pct,
+            "stop_atr_price": stop_atr_now,
+            "stop_atr_pct": stop_atr_pct_now,
+            "stop_cat_price": stop_cat_now,
+            "stop_atr_at_trig": stop_atr_trig,
+            "stop_cat_at_trig": stop_cat_trig,
+            "tp_ref_price": round(px * 1.10, 2),
             "shares_at_trig": shares_trig,
             "est_amt_at_trig": amt_trig,
             "is_st": is_st,
@@ -22648,22 +22682,35 @@ def evaluate_my_trading_rules(codes: Optional[List[str]] = None, start: str = "2
         net_pnl = sell_amt - buy_amt - _a_share_trade_cost(buy_amt, False) - _a_share_trade_cost(sell_amt, True)
         net_pct = net_pnl / max(1.0, buy_amt) * 100.0
         can_sell_t1 = str(lot.get("buy_date") or "") < today_d
+        # 三层止损：结构收盘 -2.5×ATR14（约-8%）+ 灾备硬底 -12% + 第10个交易日(≈14自然日)仍亏时间止损
+        atr_l = _calc_recent_atr14(c, bp)
+        sl_atr_p = round(max(0.01, bp - 2.5 * atr_l), 2)
+        sl_cat_p = round(bp * 0.88, 2)
+        try:
+            days_held = (dt.date.today() - dt.datetime.strptime(str(lot.get("buy_date") or today_d), "%Y-%m-%d").date()).days
+        except Exception:
+            days_held = 0
         if not can_sell_t1:
-            advice = "T+1锁定中（今日买入须次日可卖）"
+            advice = f"T+1锁定中（今日买入次日可卖 · 收盘止损{sl_atr_p} / 灾备{sl_cat_p}）"
+        elif cur <= sl_cat_p:
+            advice = f"🚨 触及 -12% 灾备硬止损线({sl_cat_p})！立即执行清仓防黑天鹅连续破位"
+        elif cur <= sl_atr_p:
+            advice = f"🔴 跌破 2.5×ATR 结构止损线({sl_atr_p})：若收盘仍在此下方建议止损退出（防盘中毛刺，不抗深度破位）"
+        elif days_held >= 14 and net_pct < 0:
+            advice = f"⏰ 时间止损提醒（已拿{days_held}自然日仍浮亏 {net_pct:+.2f}%），未如期回弹建议释放资金"
+        elif net_pct >= 10.0:
+            advice = f"🔴 盈利达 {net_pct:+.2f}% (≥+10%)，波段止盈落袋！"
         elif net_pct >= 1.0 and in_morn_win:
-            advice = "🔔 早盘(10:00~11:00)已覆盖税费且盈利≥+1%，按规则止盈卖出"
+            advice = f"🔔 早盘(10:00~11:00)已覆盖税费且盈利 {net_pct:+.2f}%，按规则止盈卖出"
         elif in_morn_win:
-            advice = f"⚡ 到10:00~11:00早盘窗口：原规则可卖；但当前净{net_pct:+.2f}%(未覆税费或浮亏)，实证2~5日回弹胜率更高，跌破-4.5%再硬止损"
-        elif net_pct <= -4.5:
-            advice = "🔴 触发个股硬止损(-4.5%)，防继续破位"
-        elif net_pct >= 2.0:
-            advice = "🟠 净利≥+2%，已达短线回弹可落袋区间"
+            advice = f"⚡ 到10:00~11:00早盘窗口：原规则可卖；但当前净{net_pct:+.2f}%，实证拿2~5天胜率61%+，止损防守放在 {sl_atr_p}(收盘) / {sl_cat_p}(灾备)"
         else:
-            advice = "持有观察（等次日10:00~11:00或5日回弹）"
+            advice = f"持有等回弹（收盘止损 {sl_atr_p} ｜ 灾备硬底 {sl_cat_p} ｜ 10天不红时间止损）"
         sell_stocks.append({
             "index": idx, "code": c, "name": lot.get("name", c),
             "buy_date": lot.get("buy_date"), "buy_price": bp, "shares": sh,
             "current_price": cur, "net_pnl_yuan": round(net_pnl, 2), "net_pnl_pct": round(net_pct, 2),
+            "stop_atr_price": sl_atr_p, "stop_cat_price": sl_cat_p, "days_held": days_held,
             "can_sell_t1": can_sell_t1, "advice": advice,
         })
 
@@ -22698,6 +22745,8 @@ def evaluate_my_trading_rules(codes: Optional[List[str]] = None, start: str = "2
                     action_txt = "🟠 已涨≥+5%可抛，但未满7天需防1.5%赎回费"
                 else:
                     action_txt = "🟠 可以抛（已达 +5% 止盈区间，满+10%必抛）"
+            elif pnl_pct <= -15.0:
+                action_txt = f"🟡 浮亏 {pnl_pct:.1f}%：严守¥{limit_y:.0f}上限不补无底洞，复核基本面是否换基"
             else:
                 action_txt = f"持有中（距+5%还差 {5.0 - pnl_pct:.2f}% ｜ 剩余可放 ¥{rem:.0f}）"
         else:
@@ -22746,29 +22795,29 @@ def format_my_rules_markdown(rep: Dict[str, Any]) -> str:
     ]
     if bn:
         lines.extend([
-            "| 代码/名称 | 现价 | 今日涨跌% | 2019排位% | 1万整手买法 | 预计双向税费 | 提示 |",
-            "|---|---:|---:|---:|---|---:|---|",
+            "| 代码/名称 | 现价 | 今日涨跌% | 2019排位% | 1万整手买法 | 收盘止损 / 灾备(-12%) | 提示 |",
+            "|---|---:|---:|---:|---|---|---|",
         ])
         for x in bn:
             lines.append(
                 f"| {x['code']} {x['name']} | {x['current_price']} | **{x['pct_chg']:+.2f}%** | "
                 f"**{x['rank_pct']:.1f}%** | **{x['shares_1w']}股** (¥{x['est_amt_1w']:.0f}) | "
-                f"¥{x['rt_fee_yuan']} ({x['rt_fee_pct']}%) | {x['st_warn'] or x['window_status']} |"
+                f"{x['stop_atr_price']}({x['stop_atr_pct']}%) / **{x['stop_cat_price']}** | {x['st_warn'] or x['window_status']} |"
             )
     else:
         lines.append("- 今日暂无同时满足「2019排位<10% 且 当日跌幅≥5%」的标的（保持空仓等待，无匹配不硬买）。")
 
-    lines.extend(["", "### 🟡 二、今日重点盯盘【<10% 低位候补雷达】（提前算好 -5% 触发价与1万整手）"])
+    lines.extend(["", "### 🟡 二、今日重点盯盘【<10% 低位候补雷达】（提前算好 -5% 触发价与止损底线）"])
     if wl:
         lines.extend([
-            "| 代码/名称 | 现价 | 今日涨跌% | 2019排位% | 跌5%买入参考价 | 距触发还差 | 若触及买1万整手 |",
+            "| 代码/名称 | 现价 | 今日涨跌% | 2019排位% | 跌5%买入参考价 | 距触发还差 | 若触及买1万(止损线/灾备) |",
             "|---|---:|---:|---:|---:|---:|---|",
         ])
         for x in wl:
             ps = f"{x['pct_chg']:+.2f}%" if x["pct_chg"] is not None else "--"
             lines.append(
                 f"| {x['code']} {x['name']} | {x['current_price']} | {ps} | **{x['rank_pct']:.1f}%** | "
-                f"**{x['trigger_5pct_price']}** | {x['gap_to_drop5_pct']:+.2f}% | {x['shares_at_trig']}股 (¥{x['est_amt_at_trig']:.0f}) {x['st_warn']} |"
+                f"**{x['trigger_5pct_price']}** | {x['gap_to_drop5_pct']:+.2f}% | {x['shares_at_trig']}股 (止{x['stop_atr_at_trig']}/底{x['stop_cat_at_trig']}) {x['st_warn']} |"
             )
     else:
         lines.append("- （当前无 2019~2026 排位 <10% 的候补标的）")
@@ -22817,8 +22866,8 @@ def my_rules_report_html(rep: Dict[str, Any]) -> str:
         f'<tr><td><b>{x["code"]} {x["name"]}</b><div class="mu">{_html.escape(x["st_warn"] or x["window_status"])}</div></td>'
         f'<td>{x["current_price"]}</td><td style="color:#22c55e;font-weight:700">{x["pct_chg"]:+.2f}%</td>'
         f'<td style="color:#38bdf8;font-weight:700">{x["rank_pct"]:.1f}%</td>'
-        f'<td><b>{x["shares_1w"]}股</b> (¥{x["est_amt_1w"]:.0f})</td>'
-        f'<td>¥{x["rt_fee_yuan"]} ({x["rt_fee_pct"]}%)</td>'
+        f'<td><b>{x["shares_1w"]}股</b> (¥{x["est_amt_1w"]:.0f})<div class="mu">双向税费¥{x["rt_fee_yuan"]}</div></td>'
+        f'<td>收盘 <b>{x["stop_atr_price"]}</b> ({x["stop_atr_pct"]}%)<div class="mu" style="color:#f87171">灾备(-12%) {x["stop_cat_price"]}</div></td>'
         f'<td><button onclick="logBuy(\'{x["code"]}\',\'{_html.escape(x["name"])}\',{x["current_price"]},{x["shares_1w"]})">记买入1万</button></td></tr>'
         for x in bn
     ) or '<tr><td colspan="7" class="mu">今日暂无同时满足【2019排位<10% 且 当日跌幅≥5%】的标的（不满足规则时耐心空仓等待）。</td></tr>'
@@ -22828,7 +22877,7 @@ def my_rules_report_html(rep: Dict[str, Any]) -> str:
         f'<td>{x["current_price"]}</td><td>{("%+.2f%%" % x["pct_chg"]) if x["pct_chg"] is not None else "--"}</td>'
         f'<td style="color:#38bdf8">{x["rank_pct"]:.1f}%</td>'
         f'<td><b style="color:#f59e0b">{x["trigger_5pct_price"]}</b></td><td>还需跌 {x["gap_to_drop5_pct"]:+.2f}%</td>'
-        f'<td>{x["shares_at_trig"]}股 (¥{x["est_amt_at_trig"]:.0f})</td></tr>'
+        f'<td>{x["shares_at_trig"]}股 (¥{x["est_amt_at_trig"]:.0f})<div class="mu">止{x["stop_atr_at_trig"]} / 灾备{x["stop_cat_at_trig"]}</div></td></tr>'
         for x in wl
     ) or '<tr><td colspan="7" class="mu">暂无 <10% 候补标的</td></tr>'
 
@@ -22885,16 +22934,16 @@ def my_rules_report_html(rep: Dict[str, Any]) -> str:
 
 <div class="card" style="border-color:#059669">
   <b>🟢 一、今日直接满足【可以买入】标的（2019~2026排位&lt;10% 且 当日跌≥5%，单笔约1万元锁定5元佣金）</b>
-  <table><tr><th>股票</th><th>现价</th><th>今日涨跌%</th><th>2019排位%</th><th>1万整手买法</th><th>双向税费估算</th><th>操作</th></tr>{bn_rows}</table>
+  <table><tr><th>股票</th><th>现价</th><th>今日涨跌%</th><th>2019排位%</th><th>1万整手买法</th><th>收盘ATR止损 / 灾备线</th><th>操作</th></tr>{bn_rows}</table>
 </div>
 
 <div class="card">
-  <b>🟡 二、今日【&lt;10% 低位候补雷达】（提前帮你算好跌到 -5% 的具体价格和整手股数）</b>
-  <table><tr><th>股票</th><th>现价</th><th>今日涨跌%</th><th>2019排位%</th><th>跌5%触发价线</th><th>距触发还差</th><th>触发时买1万整手</th></tr>{wl_rows}</table>
+  <b>🟡 二、今日【&lt;10% 低位候补雷达】（提前帮你算好跌到 -5% 的具体价格、整手股数与止损线）</b>
+  <table><tr><th>股票</th><th>现价</th><th>今日涨跌%</th><th>2019排位%</th><th>跌5%触发价线</th><th>距触发还差</th><th>触发时买1万(止损参考)</th></tr>{wl_rows}</table>
 </div>
 
 <div class="card">
-  <b>🔔 三、次日早盘卖出提醒（10:00~11:00，双口径对照 + 个股硬止损）</b>
+  <b>🔔 三、持仓卖出与三层止损提醒（收盘 -2.5×ATR 防洗盘 ｜ -12% 灾备硬底 ｜ 10天未回弹时间止损）</b>
   <table><tr><th>股票</th><th>买入记录</th><th>现价</th><th>扣费净盈亏</th><th>卖出建议</th><th>管理</th></tr>{ss_rows}</table>
 </div>
 
@@ -23945,13 +23994,13 @@ def main():
         print("【🟢 今日直接满足 可买入(2019排位<10% 且 当日跌≥5%)】")
         if rep["buy_now"]:
             for x in rep["buy_now"]:
-                print(f"  {x['code']} {x['name']:<8} 现价{x['current_price']:>6} ({x['pct_chg']:+.2f}%) | 排位{x['rank_pct']:>4.1f}% | 买{x['shares_1w']}股(¥{x['est_amt_1w']:.0f}) 双向税费¥{x['rt_fee_yuan']} {x['st_warn']}")
+                print(f"  {x['code']} {x['name']:<8} 现价{x['current_price']:>6} ({x['pct_chg']:+.2f}%) | 排位{x['rank_pct']:>4.1f}% | 买{x['shares_1w']}股(¥{x['est_amt_1w']:.0f}) | 止损={x['stop_atr_price']}/底{x['stop_cat_price']} {x['st_warn']}")
         else:
             print("  (今日暂无同时满足 排位<10% 且 跌≥5% 的可买标的)")
-        print("【🟡 <10%低位候补雷达(已算好 -5% 买入触发价与1万整手)】")
+        print("【🟡 <10%低位候补雷达(已算好 -5% 买入触发价与止损底线)】")
         for x in rep["watch_lt10"]:
             ps = f"{x['pct_chg']:+.2f}%" if x["pct_chg"] is not None else "--"
-            print(f"  {x['code']} {x['name']:<8} 现价{x['current_price']:>6} ({ps:>7}) | 排位{x['rank_pct']:>4.1f}% | -5%触发价={x['trigger_5pct_price']} (差{x['gap_to_drop5_pct']:+.2f}%) | 买{x['shares_at_trig']}股")
+            print(f"  {x['code']} {x['name']:<8} 现价{x['current_price']:>6} ({ps:>7}) | 排位{x['rank_pct']:>4.1f}% | -5%触发价={x['trigger_5pct_price']} (差{x['gap_to_drop5_pct']:+.2f}%) | 买{x['shares_at_trig']}股 止{x['stop_atr_at_trig']}/底{x['stop_cat_at_trig']}")
         mg = rep.get("market_guard") or {}
         if mg.get("price") is not None:
             print(f"【🛡️ 大盘防线】上证 {mg['price']} ({mg['status']}) | 2.5×ATR防线 {mg['trail_stop_level']} (距破位 {mg['dist_to_stop_pct']:+.2f}%) | 建议总仓上限 {mg['vol_target_cap_pct']:.0f}%")

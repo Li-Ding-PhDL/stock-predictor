@@ -1439,6 +1439,8 @@ def test_my_trading_rules_buy_sell_funds_and_web(tmp_path, monkeypatch):
     assert len(rep["buy_now"]) == 1 and rep["buy_now"][0]["code"] == "000001"
     # 9.40 * 1100 = 10,340 (closest 100-share lot to 10,000)
     assert rep["buy_now"][0]["shares_1w"] == 1100
+    assert rep["buy_now"][0]["stop_atr_price"] < 9.40
+    assert rep["buy_now"][0]["stop_cat_price"] == round(9.40 * 0.88, 2)
     assert len(rep["watch_lt10"]) == 1 and rep["watch_lt10"][0]["code"] == "000002"
     # prev = 9.90 / 0.99 = 10.0 -> -5% trigger price = 9.50
     assert rep["watch_lt10"][0]["trigger_5pct_price"] == 9.50
