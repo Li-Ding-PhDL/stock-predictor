@@ -1517,18 +1517,23 @@ def test_my_trading_rules_buy_sell_funds_and_web(tmp_path, monkeypatch):
     rep_sat_on = s.evaluate_my_trading_rules(codes=["000005"], use_live=True, include_market_guard=True)
     assert rep_sat_on["system_status"]["sat_unlocked"] is True
     assert len(rep_sat_on["sat_lt50"]) == 1 and rep_sat_on["sat_lt50"][0]["unlocked"] is True
-    # Market below MA20 -> satellite locked
+    # Market below MA20 -> satellite locked AND core slots shrink from 4 to 2
     monkeypatch.setattr(s, "_compute_sh_market_guard", lambda use_live=True: {"price": 3400.0, "ma20": 3600.0, "status": "跌破MA20谨慎"})
     rep_sat_off = s.evaluate_my_trading_rules(codes=["000005"], use_live=True, include_market_guard=True)
     assert rep_sat_off["system_status"]["sat_unlocked"] is False
+    assert rep_sat_off["system_status"]["core_slots_max"] == 2
     assert rep_sat_off["sat_lt50"][0]["unlocked"] is False
 
-    # Test +6% sell half + move stop to +0.40% BE + quarter +10% lock
+    # Test +6% sell half + move stop to +0.40% BE + quarter +10% lock + halt cooldown reset
     st_be = s.update_my_rules_state({"action": "mark_be_half", "index": 0, "sell_price": 9.54})
     assert st_be["stock_lots"][0]["be_armed"] is True and st_be["stock_lots"][0]["half_sold"] is True
     assert st_be["stock_lots"][0]["shares"] == 600  # 1100 -> sold 500 half, left 600
     assert st_be["stock_lots"][0]["be_stop_price"] == round(9.0 * 1.004, 2)
-    s.update_my_rules_state({"action": "update_account", "capital": 50000.0, "quarter_realized_pnl": 5200.0})
+    s.update_my_rules_state({"action": "update_account", "capital": 50000.0, "peak_equity": 70000.0, "quarter_realized_pnl": 5200.0})
     rep_q = s.evaluate_my_trading_rules(codes=["000005"], use_live=True, include_market_guard=False)
     assert rep_q["system_status"]["quarter_locked"] is True
+    assert rep_q["system_status"]["dd_halted"] is True
+    s.update_my_rules_state({"action": "reset_halt_cooldown", "cur_equity": 55200.0})
+    rep_unhalt = s.evaluate_my_trading_rules(codes=["000005"], use_live=True, include_market_guard=False)
+    assert rep_unhalt["system_status"]["dd_halted"] is False
     assert any(x["code"] == "000004" for x in rep_p["crash_alerts"])
