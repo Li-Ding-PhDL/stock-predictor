@@ -22578,6 +22578,83 @@ def _calc_recent_atr14(code: str, ref_px: float) -> float:
     return float(atr14)
 
 
+def compute_scaled_exit_plan(buy_price: float, total_shares: int, cur_price: Optional[float] = None,
+                             tp_full_pct: float = 5.0, sl_full_pct: float = 5.0,
+                             tranches: int = 4) -> Dict[str, Any]:
+    """计算『盈利超过手续费按公式分批卖 + 亏损按比例分批卖 + ±5%全卖』精确100股整手阶梯计划。"""
+    bp = max(0.01, float(buy_price))
+    sh_tot = max(100, int(total_shares // 100) * 100)
+    tp_lim = max(1.0, float(tp_full_pct))
+    sl_lim = max(1.0, float(sl_full_pct))
+    n_tr = max(2, min(10, int(tranches)))
+    buy_amt = sh_tot * bp
+    rt_fee_pct = round((_a_share_trade_cost(buy_amt, False) + _a_share_trade_cost(buy_amt, True)) / max(1.0, buy_amt) * 100.0 + 0.05, 2)
+    fee_floor = min(tp_lim * 0.5, rt_fee_pct)
+
+    def _build_side(is_profit: bool) -> List[Dict[str, Any]]:
+        rows_side: List[Dict[str, Any]] = []
+        prev_cum_sh = 0
+        for k in range(1, n_tr + 1):
+            frac = k / float(n_tr)
+            if is_profit:
+                r_pct = fee_floor + frac * (tp_lim - fee_floor)
+                px = round(bp * (1.0 + r_pct / 100.0), 3 if bp < 2.0 else 2)
+            else:
+                r_pct = -frac * sl_lim
+                px = round(bp * (1.0 + r_pct / 100.0), 3 if bp < 2.0 else 2)
+            target_cum_sh = sh_tot if k == n_tr else int(round(frac * sh_tot / 100.0)) * 100
+            delta_sh = max(0, target_cum_sh - prev_cum_sh)
+            prev_cum_sh = target_cum_sh
+            if delta_sh < 100 and k < n_tr:
+                continue
+            est_amt = round(delta_sh * px, 2)
+            est_fee = round(_a_share_trade_cost(est_amt, True), 2) if delta_sh >= 100 else 0.0
+            rows_side.append({
+                "tier": k,
+                "pct": round(r_pct, 2),
+                "price": px,
+                "cum_pct": round(target_cum_sh / sh_tot * 100.0, 1),
+                "sell_shares": delta_sh,
+                "cum_shares": target_cum_sh,
+                "est_amt": est_amt,
+                "est_sell_fee": est_fee,
+                "is_full_clear": bool(k == n_tr),
+            })
+        return rows_side
+
+    profit_steps = _build_side(True)
+    loss_steps = _build_side(False)
+    now_info: Dict[str, Any] = {}
+    if cur_price is not None and float(cur_price) > 0:
+        cp = float(cur_price)
+        r_now = (cp / bp - 1.0) * 100.0
+        if r_now >= tp_lim:
+            tgt_ratio, side = 1.0, "盈利全卖线"
+        elif r_now <= -sl_lim:
+            tgt_ratio, side = 1.0, "亏损全卖线"
+        elif r_now > fee_floor:
+            tgt_ratio = min(1.0, (r_now - fee_floor) / max(0.1, tp_lim - fee_floor))
+            side = "盈利分批止盈区"
+        elif r_now < 0:
+            tgt_ratio = min(1.0, abs(r_now) / sl_lim)
+            side = "亏损按比例减仓区"
+        else:
+            tgt_ratio, side = 0.0, "未过手续费门槛(持仓不动)"
+        tgt_sh = sh_tot if tgt_ratio >= 0.999 else int(round(tgt_ratio * sh_tot / 100.0)) * 100
+        now_info = {
+            "cur_pct": round(r_now, 2),
+            "zone": side,
+            "target_sell_pct": round(tgt_ratio * 100.0, 1),
+            "target_sell_shares": tgt_sh,
+        }
+
+    return {
+        "buy_price": bp, "total_shares": sh_tot, "fee_floor_pct": fee_floor,
+        "tp_full_pct": tp_lim, "sl_full_pct": sl_lim,
+        "profit_steps": profit_steps, "loss_steps": loss_steps, "now": now_info,
+    }
+
+
 def evaluate_my_trading_rules(codes: Optional[List[str]] = None, start: str = "20190101",
                               use_live: bool = True, include_market_guard: bool = True) -> Dict[str, Any]:
     """按用户专属规则每天扫描：
@@ -22711,6 +22788,7 @@ def evaluate_my_trading_rules(codes: Optional[List[str]] = None, start: str = "2
             "buy_date": lot.get("buy_date"), "buy_price": bp, "shares": sh,
             "current_price": cur, "net_pnl_yuan": round(net_pnl, 2), "net_pnl_pct": round(net_pct, 2),
             "stop_atr_price": sl_atr_p, "stop_cat_price": sl_cat_p, "days_held": days_held,
+            "scaled_now": compute_scaled_exit_plan(bp, sh, cur_price=cur, tp_full_pct=5.0, sl_full_pct=5.0, tranches=4)["now"],
             "can_sell_t1": can_sell_t1, "advice": advice,
         })
 
@@ -22868,7 +22946,7 @@ def my_rules_report_html(rep: Dict[str, Any]) -> str:
         f'<td style="color:#38bdf8;font-weight:700">{x["rank_pct"]:.1f}%</td>'
         f'<td><b>{x["shares_1w"]}股</b> (¥{x["est_amt_1w"]:.0f})<div class="mu">双向税费¥{x["rt_fee_yuan"]}</div></td>'
         f'<td>收盘 <b>{x["stop_atr_price"]}</b> ({x["stop_atr_pct"]}%)<div class="mu" style="color:#f87171">灾备(-12%) {x["stop_cat_price"]}</div></td>'
-        f'<td><button onclick="logBuy(\'{x["code"]}\',\'{_html.escape(x["name"])}\',{x["current_price"]},{x["shares_1w"]})">记买入1万</button></td></tr>'
+        f'<td><button onclick="fillPlan(\'{x["code"]}\',{x["current_price"]},{x["shares_1w"]})" style="background:#059669">算分批单</button> <button onclick="logBuy(\'{x["code"]}\',\'{_html.escape(x["name"])}\',{x["current_price"]},{x["shares_1w"]})">记买入</button></td></tr>'
         for x in bn
     ) or '<tr><td colspan="7" class="mu">今日暂无同时满足【2019排位<10% 且 当日跌幅≥5%】的标的（不满足规则时耐心空仓等待）。</td></tr>'
 
@@ -22884,10 +22962,10 @@ def my_rules_report_html(rep: Dict[str, Any]) -> str:
     ss_rows = "".join(
         f'<tr><td><b>{s_i["code"]} {s_i["name"]}</b></td><td>{s_i["buy_price"]} × {s_i["shares"]}股 ({s_i["buy_date"]})</td>'
         f'<td>{s_i["current_price"]}</td><td style="color:{"#ef4444" if s_i["net_pnl_yuan"]>=0 else "#22c55e"}">{s_i["net_pnl_yuan"]:+.1f}元 ({s_i["net_pnl_pct"]:+.2f}%)</td>'
-        f'<td>{_html.escape(s_i["advice"])}</td>'
-        f'<td><button style="background:#475569" onclick="rmLot({s_i["index"]})">已卖出移除</button></td></tr>'
+        f'<td><b>{s_i.get("scaled_now",{}).get("zone","-")}</b> → 累计应卖 <b>{s_i.get("scaled_now",{}).get("target_sell_shares",0)}股</b> ({s_i.get("scaled_now",{}).get("target_sell_pct",0)}%)<div class="mu">{_html.escape(s_i["advice"])}</div></td>'
+        f'<td><button onclick="fillPlan(\'{s_i["code"]}\',{s_i["buy_price"]},{s_i["shares"]})" style="background:#059669">阶梯</button> <button style="background:#475569" onclick="rmLot({s_i["index"]})">移除</button></td></tr>'
         for s_i in ss
-    ) or '<tr><td colspan="6" class="mu">暂无登记短线买入持仓（上方点「记买入1万」或手动录入后，次日 10:00~11:00 自动出卖出提醒）。</td></tr>'
+    ) or '<tr><td colspan="6" class="mu">暂无登记短线买入持仓（上方点「记买入」后，自动显示按±5%公式当前应卖多少股与三层止损）。</td></tr>'
 
     fa_rows = "".join(
         f'<tr><td><b>{f["code"]} {f["name"]}</b></td><td>{f["tier_label"]}</td>'
@@ -22943,8 +23021,25 @@ def my_rules_report_html(rep: Dict[str, Any]) -> str:
 </div>
 
 <div class="card">
-  <b>🔔 三、持仓卖出与三层止损提醒（收盘 -2.5×ATR 防洗盘 ｜ -12% 灾备硬底 ｜ 10天未回弹时间止损）</b>
-  <table><tr><th>股票</th><th>买入记录</th><th>现价</th><th>扣费净盈亏</th><th>卖出建议</th><th>管理</th></tr>{ss_rows}</table>
+  <b>🔔 三、持仓卖出与三层止损提醒（±5%公式实时股数 + 收盘 -2.5×ATR 防洗盘 / -12% 灾备）</b>
+  <table><tr><th>股票</th><th>买入记录</th><th>现价</th><th>扣费净盈亏</th><th>公式应卖股数 & 止损提示</th><th>管理</th></tr>{ss_rows}</table>
+</div>
+
+<div class="card" style="border-color:#3b82f6">
+  <div class="row">
+    <b>📐 三B、前端分批公式算单板 & 券商条件单抄写台（盈利过手续费分批卖 · 亏损按比例分批卖 · ±全卖）</b>
+    <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+      代码 <input id="pCode" value="000802" style="width:72px">
+      买价 <input id="pBuy" type="number" step="0.01" value="3.37" style="width:72px">
+      总股数 <input id="pSh" type="number" step="100" value="3000" style="width:75px">
+      止盈全卖% <input id="pTp" type="number" step="0.5" value="5" style="width:55px">
+      亏损全卖% <input id="pSl" type="number" step="0.5" value="5" style="width:55px">
+      分批档数 <select id="pTr"><option value="4" selected>4批(每批~2500元防5元佣金)</option><option value="3">3批</option><option value="2">2批</option></select>
+      <button onclick="renderLadder()">⚡ 立即计算</button>
+      <button style="background:#475569" onclick="applyBestParams()">切到实证推荐(-5%收盘/+10%分批)</button>
+    </div>
+  </div>
+  <div id="ladderBox" style="margin-top:8px"></div>
 </div>
 
 <div class="card">
@@ -22985,6 +23080,61 @@ function saveFund() {{
     held_7d_plus: document.getElementById('f7d').checked
   }});
 }}
+function fillPlan(code, px, sh) {{
+  document.getElementById('pCode').value = code;
+  document.getElementById('pBuy').value = px;
+  document.getElementById('pSh').value = sh;
+  renderLadder();
+  document.getElementById('ladderBox').scrollIntoView({{behavior:'smooth'}});
+}}
+function applyBestParams() {{
+  document.getElementById('pTp').value = 10;
+  document.getElementById('pSl').value = 5;
+  renderLadder();
+}}
+function copyTxt(txt, btn) {{
+  navigator.clipboard && navigator.clipboard.writeText(String(txt));
+  if (btn) {{ const old = btn.textContent; btn.textContent='已复制'; setTimeout(()=>btn.textContent=old, 900); }}
+}}
+function renderLadder() {{
+  const bp = Math.max(0.01, Number(document.getElementById('pBuy').value || 3.37));
+  const shTot = Math.max(100, Math.floor(Number(document.getElementById('pSh').value || 3000) / 100) * 100);
+  const tpLim = Math.max(1, Number(document.getElementById('pTp').value || 5));
+  const slLim = Math.max(1, Number(document.getElementById('pSl').value || 5));
+  const nTr = Number(document.getElementById('pTr').value || 4);
+  const amt = bp * shTot;
+  const rtFeePct = ((Math.max(5, amt*0.0001) + Math.max(5, amt*0.0001) + amt*0.0005) / Math.max(1, amt) * 100 + 0.05);
+  const feeFloor = Math.min(tpLim * 0.5, rtFeePct);
+  const dec = bp < 2 ? 3 : 2;
+  function mkRows(isProfit) {{
+    let prev = 0, out = '';
+    for (let k = 1; k <= nTr; k++) {{
+      const frac = k / nTr;
+      const pct = isProfit ? (feeFloor + frac * (tpLim - feeFloor)) : (-frac * slLim);
+      const px = (bp * (1 + pct / 100)).toFixed(dec);
+      const cumSh = (k === nTr) ? shTot : Math.round(frac * shTot / 100) * 100;
+      const sellSh = Math.max(0, cumSh - prev);
+      prev = cumSh;
+      if (sellSh < 100 && k < nTr) continue;
+      const estAmt = (sellSh * Number(px)).toFixed(0);
+      const fee = (Math.max(5, sellSh * Number(px) * 0.0001) + sellSh * Number(px) * 0.0005).toFixed(2);
+      const col = isProfit ? '#ef4444' : '#22c55e';
+      const tag = k === nTr ? (isProfit ? '【全卖止盈】' : '【全卖止损】') : (isProfit ? '盈利分批卖' : '按比例减仓');
+      out += `<tr><td style="color:${{col}};font-weight:700">${{tag}} #${{k}}</td>` +
+        `<td style="color:${{col}}">${{pct>=0?'+':''}}${{pct.toFixed(2)}}%</td>` +
+        `<td><b>${{px}}</b></td><td><b>${{sellSh}} 股</b> (累计${{(cumSh/shTot*100).toFixed(0)}}%)</td>` +
+        `<td>¥${{estAmt}} (税费¥${{fee}})</td>` +
+        `<td><button style="background:#334155" onclick="copyTxt('${{px}}',this)">复制价</button> <button style="background:#334155" onclick="copyTxt('${{sellSh}}',this)">复制股数</button></td></tr>`;
+    }}
+    return out;
+  }}
+  document.getElementById('ladderBox').innerHTML =
+    `<div class="mu">保本手续费起卖线 <b>+${{feeFloor.toFixed(2)}}%</b>（高于此才启动盈利分批；照下方价格/股数直接填进券商 App【智能条件单】，即可自动卖出无需盯盘）</div>` +
+    `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(460px,1fr));gap:10px;margin-top:6px">` +
+    `<table><tr><th>盈利侧(过税费起卖)</th><th>涨幅</th><th>触发价</th><th>本批卖股数</th><th>预计金额</th><th>抄单</th></tr>${{mkRows(true)}}</table>` +
+    `<table><tr><th>亏损侧(按比例减仓)</th><th>跌幅</th><th>触发价</th><th>本批减股数</th><th>预计金额</th><th>抄单</th></tr>${{mkRows(false)}}</table></div>`;
+}}
+renderLadder();
 </script></body></html>"""
 
 

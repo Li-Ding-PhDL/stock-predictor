@@ -1462,5 +1462,13 @@ def test_my_trading_rules_buy_sell_funds_and_web(tmp_path, monkeypatch):
         with urllib.request.urlopen(base + "/my_rules", timeout=10) as resp:
             rhtml = resp.read().decode("utf-8")
             assert "我的每日可买清单与基金止盈提醒" in rhtml and "极低暴跌股" in rhtml
+            assert "前端分批公式算单板" in rhtml
     finally:
         srv.stop()
+
+    # Verify scaled ±5% exit formula helper
+    plan = s.compute_scaled_exit_plan(buy_price=5.0, total_shares=2000, cur_price=5.15, tp_full_pct=5.0, sl_full_pct=5.0, tranches=4)
+    assert plan["profit_steps"][-1]["pct"] == 5.0 and plan["profit_steps"][-1]["cum_shares"] == 2000
+    assert plan["loss_steps"][-1]["pct"] == -5.0 and plan["loss_steps"][-1]["cum_shares"] == 2000
+    assert plan["now"]["zone"] == "盈利分批止盈区" and plan["now"]["target_sell_shares"] > 0
+    assert s.compute_scaled_exit_plan(buy_price=5.0, total_shares=2000, cur_price=5.005)["now"]["target_sell_shares"] == 0
