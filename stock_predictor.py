@@ -8845,8 +8845,12 @@ def _render_mobile_app_html(token_qs: str = "") -> str:
       <a href="/price_pos{token_qs}" style="color:#f59e0b;font-size:12px;text-decoration:none">2019~2026排位指针↗</a>
       <a href="/price_freq{token_qs}" style="color:#34d399;font-size:12px;text-decoration:none">6年股价频率表↗</a>
       <a href="/desk{token_qs}" style="color:#c084fc;font-size:12px;text-decoration:none">AI纸面交易台↗</a>
-      <a href="/my_rules{token_qs}" style="color:#f472b6;font-size:12px;text-decoration:none;font-weight:700">每日可买清单↗</a>
+      <a href="/my_rules{token_qs}" style="color:#f472b6;font-size:12px;text-decoration:none;font-weight:700">🛡️保本交易体系/可买清单↗</a>
       <a href="/orderbook_eval{token_qs}" style="color:#38bdf8;font-size:12px;text-decoration:none">盘口回放准确率↗</a>
+    </div>
+    <div style="margin-top:8px;padding:7px 10px;background:#0b1220;border:1px solid #1e3a8a;border-radius:8px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;font-size:12px">
+      <span>🛡️ <b>保本优先·盈利为辅体系</b>：<span style="color:#93c5fd">80%核心(&lt;10%跌≥5%)</span> + <span style="color:#fbbf24">20%卫星(10~50%跌≥3%,大盘MA20开关)</span> ｜ 前5天仅守-12% · +6%卖半推+0.4%保本 · 季达+10%收手</span>
+      <a href="/my_rules{token_qs}" style="background:#059669;color:#fff;padding:4px 10px;border-radius:6px;text-decoration:none;font-weight:700">打开总控台↗</a>
     </div>
     <div id="chips" class="chips" style="margin-top:8px"></div>
   </div>
@@ -12185,6 +12189,7 @@ if HAS_PYSIDE6:
             self.tabs.addTab(self._build_batch_tab(), "批量扫描")
             # 自选股票：持久保存关注的分组股票，一键批量预测+看每只的真实特征数据集
             self.tabs.addTab(self._build_watchlist_tab(), "自选股票")
+            self.tabs.addTab(self._build_my_rules_tab(), "🛡️保本交易体系")
             self.tabs.addTab(self._build_price_freq_tab(), "6年股价频率")
             # 全局模型(多期限)：把一批股票池化成"多期限×多目标"数据集(可在软件里看)，训练+冻结，加载即预测
             self.tabs.addTab(self._build_global_model_tab(), "全局模型(多期限)")
@@ -12208,7 +12213,7 @@ if HAS_PYSIDE6:
                 ("预测板块", ["预测结果对比图", "未来预测图", "策略回测"]),
                 ("机器学习板块", ["机器学习内部", "全局模型(多期限)"]),
                 ("精度评估板块", ["指标结果表格", "预测跟踪", "综合报告"]),
-                ("实盘操作板块", ["6年股价频率", "实时监控", "尾盘选股", "监管披露观察", "模拟交易", "批量扫描", "自选股票", "强化学习交易", "投资流派视角", "组合与仓位", "异动避雷", "价值周期体检", "暴跌抄反弹"]),
+                ("实盘操作板块", ["🛡️保本交易体系", "6年股价频率", "实时监控", "尾盘选股", "监管披露观察", "模拟交易", "批量扫描", "自选股票", "强化学习交易", "投资流派视角", "组合与仓位", "异动避雷", "价值周期体检", "暴跌抄反弹"]),
                 ("日志板块", ["运行日志", "操作日志"]),
             ]
             self._tab_name_to_index = {self.tabs.tabText(i): i for i in range(self.tabs.count())}
@@ -15248,6 +15253,133 @@ if HAS_PYSIDE6:
                     dlg.exec()
                 except Exception as e:
                     self._gm_logmsg(f"图已保存: {png}（内嵌显示失败: {e}）")
+
+        def _build_my_rules_tab(self) -> QWidget:
+            """统一『保本优先 · 盈利为辅』桌面总控台：80%核心(<10%) + 20%卫星(<50%,MA20开关) + A4止损保本 + 基金 + 大小涨雷达。"""
+            panel = QWidget()
+            lay = QVBoxLayout(panel)
+            top = QHBoxLayout()
+            self.mr_status_lbl = QLabel("加载『保本优先·盈利为辅』交易体系中（点击右侧可拉取实时行情扫描）...")
+            self.mr_status_lbl.setWordWrap(True)
+            self.mr_status_lbl.setStyleSheet("padding:6px 8px;background:#0b1220;color:#e2e8f0;border-radius:6px;")
+            top.addWidget(self.mr_status_lbl, stretch=1)
+            btn_live = QPushButton("⚡ 刷新今日体系扫描")
+            btn_live.setStyleSheet("font-weight:bold;padding:6px 12px;background:#059669;color:white;")
+            btn_live.clicked.connect(lambda: self._refresh_my_rules_tab(use_live=True))
+            top.addWidget(btn_live)
+            btn_web = QPushButton("🌐 打开完整交互台(HTML)")
+            btn_web.setStyleSheet("font-weight:bold;padding:6px 12px;background:#2563eb;color:white;")
+            btn_web.clicked.connect(self._open_my_rules_html)
+            top.addWidget(btn_web)
+            lay.addLayout(top)
+
+            sub_tabs = QTabWidget()
+            self.mr_tables: Dict[str, QTableWidget] = {}
+            for key, title in [
+                ("core", "🟢 80%核心可买 & <10%候补"),
+                ("sat", "🟠 20%卫星(<50%平滑仓)"),
+                ("sell", "🔔 持仓A4保本跟踪"),
+                ("fund", "💰 基金1500/2500止盈"),
+                ("radar", "📡 大涨潜伏 & 暴跌警戒雷达"),
+            ]:
+                tbl = QTableWidget()
+                tbl.setAlternatingRowColors(True)
+                tbl.setEditTriggers(QTableWidget.NoEditTriggers)
+                tbl.setSortingEnabled(True)
+                self.mr_tables[key] = tbl
+                sub_tabs.addTab(tbl, title)
+            lay.addWidget(sub_tabs, stretch=1)
+            QTimer.singleShot(600, lambda: self._refresh_my_rules_tab(use_live=False))
+            return panel
+
+        def _fill_mr_table(self, key: str, headers: List[str], rows_data: List[List[str]]) -> None:
+            tbl = self.mr_tables.get(key)
+            if tbl is None:
+                return
+            tbl.setSortingEnabled(False)
+            tbl.setColumnCount(len(headers))
+            tbl.setHorizontalHeaderLabels(headers)
+            tbl.setRowCount(len(rows_data))
+            for ri, row in enumerate(rows_data):
+                for ci, val in enumerate(row):
+                    tbl.setItem(ri, ci, QTableWidgetItem(str(val)))
+            tbl.resizeColumnsToContents()
+            tbl.setSortingEnabled(True)
+
+        def _open_my_rules_html(self):
+            try:
+                import webbrowser, pathlib
+                rep = evaluate_my_trading_rules(use_live=False, include_market_guard=False)
+                out = os.path.join(BASE_DIR, "每日可买清单.html")
+                with open(out, "w", encoding="utf-8") as fh:
+                    fh.write(my_rules_report_html(rep))
+                webbrowser.open(pathlib.Path(out).resolve().as_uri())
+            except Exception as exc:
+                QMessageBox.warning(self, "导出失败", str(exc))
+
+        def _refresh_my_rules_tab(self, use_live: bool = False):
+            try:
+                rep = evaluate_my_trading_rules(use_live=use_live, include_market_guard=use_live)
+                sy = rep.get("system_status") or {}
+                mg = rep.get("market_guard") or {}
+                bn = rep.get("buy_now") or []
+                wl = rep.get("watch_lt10") or []
+                sl = rep.get("sat_lt50") or []
+                ss = rep.get("sell_stocks") or []
+                fa = rep.get("fund_alerts") or []
+                sr = rep.get("surge_radar") or []
+                ca = rep.get("crash_alerts") or []
+                mg_s = f"上证 {mg.get('price', '-')}/{mg.get('status', '-')}" if mg else "离线估值"
+                self.mr_status_lbl.setText(
+                    f"{sy.get('operating_mode', '-')}\n"
+                    f"截至 {rep.get('as_of', '-')} {rep.get('now_time', '')} ｜ 季度 {sy.get('quarter_label', '-')}: "
+                    f"{sy.get('quarter_pnl_pct', 0.0):+.2f}% / +10.0% ｜ 回撤: {sy.get('dd_pct', 0.0):.2f}% / -15.0% ｜ "
+                    f"核心 {sy.get('core_slots_used', 0)}/4 · 卫星 {sy.get('sat_slots_used', 0)}/1 · {mg_s}"
+                )
+                core_rows = [
+                    ["🟢 满足可买", x["code"], x["name"], str(x["current_price"]), f"{x['pct_chg']:+.2f}%",
+                     f"{x['rank_pct']:.1f}%", f"{x['shares_1w']}股(¥{x['est_amt_1w']:.0f})",
+                     f"5天底{x['stop_cat_price']} / 过5天{x['stop_atr_price']}", f"+6%={x.get('be_target_price','-')}→保{x.get('be_stop_price','-')}", x["st_warn"] or x["window_status"]]
+                    for x in bn
+                ] + [
+                    ["🟡 低位候补", x["code"], x["name"], str(x["current_price"]),
+                     f"{x['pct_chg']:+.2f}%" if x["pct_chg"] is not None else "--",
+                     f"{x['rank_pct']:.1f}%", f"{x['shares_at_trig']}股(触发{x['trigger_5pct_price']})",
+                     f"5天底{x['stop_cat_at_trig']} / 过5天{x['stop_atr_at_trig']}", f"距-5%差{x['gap_to_drop5_pct']:+.2f}%", x["st_warn"] or "待跌够5%"]
+                    for x in wl
+                ]
+                self._fill_mr_table("core", ["状态", "代码", "名称", "现价", "今日涨跌", "排位%", "1万整手", "止损(5天底/ATR)", "+6%保本触发", "提示"], core_rows)
+                sat_rows = [
+                    ["🟢 解锁" if x["unlocked"] else "🔒 锁闭", x["code"], x["name"], str(x["current_price"]),
+                     f"{x['pct_chg']:+.2f}%", f"{x['rank_pct']:.1f}%", "是(>MA60)" if x["above_ma60"] else "否",
+                     f"{x['shares_1w']}股(底{x['stop_cat_price']}/ATR{x['stop_atr_price']})", x["status_txt"]]
+                    for x in sl
+                ]
+                self._fill_mr_table("sat", ["卫星开关", "代码", "名称", "现价", "今日涨跌", "排位%", ">MA60", "1万整手/止损", "状态"], sat_rows)
+                sell_rows = [
+                    ["卫星20%" if s_i.get("role") == "sat" else "核心80%", s_i["code"], s_i["name"],
+                     f"{s_i['buy_price']}×{s_i['shares']}股(第{s_i.get('days_held',0)}天)", str(s_i["current_price"]),
+                     f"{s_i['net_pnl_yuan']:+.1f}({s_i['net_pnl_pct']:+.2f}%)",
+                     f"{s_i.get('effective_stop','-')} {'(BE已护)' if s_i.get('be_armed') else ''}", s_i["advice"]]
+                    for s_i in ss
+                ]
+                self._fill_mr_table("sell", ["角色", "代码", "名称", "买入记录", "现价", "扣费净盈亏", "有效止损", "A4体系操作指令"], sell_rows)
+                fund_rows = [
+                    [f["code"], f["name"], f["tier_label"], f"¥{f['invested']:.0f}/剩¥{f['remaining_yuan']:.0f}",
+                     f"{f['cost_nav'] or '-'}→{f['cur_nav'] or '-'}", f"{f['pnl_pct']:+.2f}%" if f["pnl_pct"] is not None else "--", f["action"]]
+                    for f in fa
+                ]
+                self._fill_mr_table("fund", ["代码", "名称", "上限级别", "已投/可加", "成本→现价", "盈亏%", "止盈提示"], fund_rows)
+                radar_rows = [
+                    ["🟢 大涨潜伏/点火", x["code"], x["name"], str(x["price"]), f"{x['rank_pct']:.1f}%", f"{x['signal']} {x['st_warn']}"]
+                    for x in sr
+                ] + [
+                    ["🔴 高位暴跌警戒", x["code"], x["name"], str(x["price"]), f"{x['rank_pct']:.1f}%", f"20日{x['ret20_pct']:+.1f}% 换手{x['turnover']}% | {x['level']}"]
+                    for x in ca
+                ]
+                self._fill_mr_table("radar", ["雷达类型", "代码", "名称", "现价", "2019排位%", "触发信号与警戒详情"], radar_rows)
+            except Exception as exc:
+                self.mr_status_lbl.setText(f"保本交易体系扫描失败: {exc}")
 
         def _build_price_freq_tab(self) -> QWidget:
             """直接展示近6年每只自选股价格出现频率8列表格（基于已算好基线，仅增量重算今日现价范围）。"""
@@ -22414,6 +22546,12 @@ setTimeout(runMb, 300);
 
 
 MY_RULES_FILE: str = os.path.join(MONITOR_DIR, "my_trading_rules.json")
+_SH_GUARD_CACHE: Dict[str, Any] = {"ts": 0.0, "data": None}
+
+
+def _cur_quarter_label(d: Optional[dt.date] = None) -> str:
+    td = d or dt.date.today()
+    return f"{td.year}Q{(td.month - 1) // 3 + 1}"
 
 
 def _default_my_rules_state() -> Dict[str, Any]:
@@ -22423,6 +22561,12 @@ def _default_my_rules_state() -> Dict[str, Any]:
             {"code": "588940", "name": "科创50ETF", "tier": "general", "invested": 0.0, "cost_nav": 0.0, "cur_nav": 0.0, "held_7d_plus": True, "is_etf": True},
         ],
         "stock_lots": [],
+        "account": {
+            "capital": 50000.0,
+            "peak_equity": 50000.0,
+            "quarter_realized_pnl": 0.0,
+            "quarter_label": _cur_quarter_label(),
+        },
     }
 
 
@@ -22432,6 +22576,17 @@ def _load_my_rules_state() -> Dict[str, Any]:
             with open(MY_RULES_FILE, "r", encoding="utf-8") as fh:
                 d = json.load(fh)
             if isinstance(d, dict) and "funds" in d and "stock_lots" in d:
+                acc = dict(d.get("account") or {})
+                cur_q = _cur_quarter_label()
+                if not acc:
+                    acc = {"capital": 50000.0, "peak_equity": 50000.0, "quarter_realized_pnl": 0.0, "quarter_label": cur_q}
+                elif acc.get("quarter_label") != cur_q:
+                    acc["quarter_label"] = cur_q
+                    acc["quarter_realized_pnl"] = 0.0
+                acc.setdefault("capital", 50000.0)
+                acc.setdefault("peak_equity", float(acc["capital"]))
+                acc.setdefault("quarter_realized_pnl", 0.0)
+                d["account"] = acc
                 return d
         except Exception:
             pass
@@ -22445,7 +22600,7 @@ def _save_my_rules_state(st: Dict[str, Any]) -> None:
 
 
 def update_my_rules_state(payload: Dict[str, Any]) -> Dict[str, Any]:
-    """增删改用户个人基金(1500/2500额度与成本)与短线股票买入持仓记录。"""
+    """增删改用户个人基金(1500/2500额度与成本)、股票持仓记录(+6%卖半推保本)及季度+10%锁利账户参数。"""
     st = _load_my_rules_state()
     act = str(payload.get("action") or "").strip()
     if act == "upsert_fund":
@@ -22474,24 +22629,64 @@ def update_my_rules_state(payload: Dict[str, Any]) -> Dict[str, Any]:
         px = float(payload.get("buy_price") or 0.0)
         if not code or px <= 0:
             raise ValueError("请提供有效股票代码和买入价")
+        role = "sat" if str(payload.get("role") or "") == "sat" else "core"
         sh = int(payload.get("shares") or max(100, round(10000.0 / (px * 100.0)) * 100))
         st["stock_lots"].append({
             "code": code,
             "name": str(payload.get("name") or STOCK_NAME_OVERRIDES.get(code, code)).strip(),
+            "role": role,
             "buy_price": round(px, 3),
             "shares": max(100, int(sh // 100) * 100),
             "buy_date": str(payload.get("buy_date") or dt.date.today().strftime("%Y-%m-%d")),
+            "half_sold": False,
+            "be_armed": False,
         })
+    elif act == "mark_be_half":
+        idx = int(payload.get("index", -1))
+        if 0 <= idx < len(st["stock_lots"]):
+            lot = st["stock_lots"][idx]
+            bp = float(lot.get("buy_price") or 0.0)
+            sh = int(lot.get("shares") or 0)
+            sell_px = float(payload.get("sell_price") or round(bp * 1.06, 3 if bp < 2 else 2))
+            if sh >= 200 and not lot.get("half_sold"):
+                sell_sh = max(100, int((sh // 2) // 100) * 100)
+                rem_sh = sh - sell_sh
+                buy_amt = sell_sh * bp
+                sell_amt = sell_sh * sell_px
+                realized = sell_amt - buy_amt - _a_share_trade_cost(buy_amt, False) - _a_share_trade_cost(sell_amt, True)
+                lot["shares"] = rem_sh
+                lot["half_sold"] = True
+                acc = st.setdefault("account", {"capital": 50000.0, "peak_equity": 50000.0, "quarter_realized_pnl": 0.0, "quarter_label": _cur_quarter_label()})
+                acc["quarter_realized_pnl"] = round(float(acc.get("quarter_realized_pnl") or 0.0) + realized, 2)
+                cur_eq = float(acc.get("capital") or 50000.0) + float(acc["quarter_realized_pnl"])
+                acc["peak_equity"] = round(max(float(acc.get("peak_equity") or 50000.0), cur_eq), 2)
+            lot["be_armed"] = True
+            lot["be_stop_price"] = round(bp * 1.004, 3 if bp < 2 else 2)
+    elif act == "update_account":
+        acc = st.setdefault("account", {"capital": 50000.0, "peak_equity": 50000.0, "quarter_realized_pnl": 0.0, "quarter_label": _cur_quarter_label()})
+        if payload.get("capital") is not None:
+            acc["capital"] = round(max(1000.0, float(payload["capital"])), 2)
+        if payload.get("peak_equity") is not None:
+            acc["peak_equity"] = round(max(1000.0, float(payload["peak_equity"])), 2)
+        if payload.get("quarter_realized_pnl") is not None:
+            acc["quarter_realized_pnl"] = round(float(payload["quarter_realized_pnl"]), 2)
+        acc["quarter_label"] = str(payload.get("quarter_label") or _cur_quarter_label())
     elif act == "remove_stock_lot":
         idx = int(payload.get("index", -1))
         if 0 <= idx < len(st["stock_lots"]):
-            st["stock_lots"].pop(idx)
+            lot = st["stock_lots"].pop(idx)
+            if payload.get("realized_pnl") is not None:
+                acc = st.setdefault("account", {"capital": 50000.0, "peak_equity": 50000.0, "quarter_realized_pnl": 0.0, "quarter_label": _cur_quarter_label()})
+                acc["quarter_realized_pnl"] = round(float(acc.get("quarter_realized_pnl") or 0.0) + float(payload["realized_pnl"]), 2)
     _save_my_rules_state(st)
     return st
 
 
 def _compute_sh_market_guard(use_live: bool = True) -> Dict[str, Any]:
-    """计算上证 sh.000001 大盘数学防线（MA20 / MA60 / 2.5*ATR20 追踪止损 / 波动率目标仓位上限）。"""
+    """计算上证 sh.000001 大盘数学防线（MA20 / MA60 / 2.5*ATR20 追踪止损 / 波动率目标仓位上限，含120s缓存）。"""
+    now_ts = time.time()
+    if use_live and _SH_GUARD_CACHE.get("data") is not None and (now_ts - float(_SH_GUARD_CACHE.get("ts") or 0.0)) < 120.0:
+        return dict(_SH_GUARD_CACHE["data"])
     out: Dict[str, Any] = {
         "index_code": "sh.000001", "index_name": "上证指数",
         "price": None, "pct": None, "ma20": None, "ma60": None,
@@ -22554,6 +22749,9 @@ def _compute_sh_market_guard(use_live: bool = True) -> Dict[str, Any]:
                 "vol_target_cap_pct": round(w_cap, 0),
                 "status": "破位收缩仓位" if (cur < trail and cur < ma20) else ("跌破MA20谨慎" if cur < ma20 else "MA20上方正常"),
             })
+            if use_live:
+                _SH_GUARD_CACHE["ts"] = now_ts
+                _SH_GUARD_CACHE["data"] = dict(out)
     except Exception:
         pass
     return out
@@ -22657,13 +22855,14 @@ def compute_scaled_exit_plan(buy_price: float, total_shares: int, cur_price: Opt
 
 def evaluate_my_trading_rules(codes: Optional[List[str]] = None, start: str = "20190101",
                               use_live: bool = True, include_market_guard: bool = True) -> Dict[str, Any]:
-    """按用户专属规则每天扫描：
-    1) 股票：2019~2026历史排位<10% 且 当日跌>=5% -> 今日直接【可买入】清单 + 1万整手锁定5元佣金；<10%未跌够5% -> 【低位候补雷达】算好触发价；
-    2) 次日早盘(10:00-11:00)持仓卖出提醒（双口径：到点卖 vs 盈利覆盖手续费保盈）；
-    3) 基金：一般1500/看好2500限额 + +5%可抛 / +10%必抛 + 7天赎回费校验；
-    4) 大盘：上证 ATR追踪防线 + 波动率目标总仓位上限。
+    """统一『保本优先 · 盈利为辅』每日交易体系扫描引擎：
+    1) 第一目标保本：A4五日等待期(-12%灾备防洗盘) -> 过5天启用收盘-2.5×ATR14 -> 涨+6%先卖一半锁定利润并将余仓止损移至+0.40%(过税费保本) -> 总净值-15%硬熔断停开新仓；
+    2) 80%核心(<10%+跌≥5%) + 20%稳健卫星(10%~50%+跌≥3%, 仅大盘sh.000001>=MA20解锁) + 基金(1500/2500,+5%可抛/+10%必抛)；
+    3) 第二目标盈利为辅：余仓拿+15%或满60天周期，当季度总收益达+10%自动触发锁利停手；
+    4) 雷达辅助：大涨潜伏(极低位<15%窄幅压缩/放量点火) + 高位暴涨暴跌黑名单隔离。
     """
     st = _load_my_rules_state()
+    acc = st.get("account") or {"capital": 50000.0, "peak_equity": 50000.0, "quarter_realized_pnl": 0.0, "quarter_label": _cur_quarter_label()}
     pool = [str(c).strip() for c in (codes or (list(USER_WATCHLIST_CODES) + list(USER_ETF_CODES))) if str(c).strip()]
     pos_rep = watchlist_price_percentiles(codes=pool, start=start, use_live=use_live)
     rows = pos_rep.get("rows") or []
@@ -22674,8 +22873,77 @@ def evaluate_my_trading_rules(codes: Optional[List[str]] = None, start: str = "2
     in_tail_win = ("14:30" <= now_hm <= "15:02")
     in_morn_win = ("10:00" <= now_hm <= "11:00")
 
+    mkt_guard = _compute_sh_market_guard(use_live=use_live) if include_market_guard else {}
+    mkt_px = mkt_guard.get("price")
+    mkt_ma20 = mkt_guard.get("ma20")
+    sat_unlocked = True if (mkt_px is None or mkt_ma20 is None) else (float(mkt_px) >= float(mkt_ma20))
+
+    # 先扫本地 K 线获取 60日均线状态、大涨潜伏雷达与高位暴跌黑名单
+    surge_radar: List[Dict[str, Any]] = []
+    crash_alerts: List[Dict[str, Any]] = []
+    crash_codes: set = set()
+    above_ma60_map: Dict[str, bool] = {}
+    root_dir = StockDataFetcher._resolve_local_root()
+    for r in rows:
+        c = r["code"]
+        if StockDataFetcher._is_etf_code(c) or not root_dir:
+            continue
+        rp = float(r["rank_pct"])
+        px = float(r["current_price"])
+        pct_v = float(r.get("pct_chg") or 0.0)
+        try:
+            dl, _ = _mh_load_local_rich(c, root_dir)
+            if dl is None or len(dl) < 40:
+                continue
+            sub = dl.sort_values("date").tail(125).reset_index(drop=True)
+            closes = [float(v) for v in sub["close"].tolist()]
+            if closes and abs(px - closes[-1]) > 1e-4 and r.get("is_live"):
+                closes = closes + [px]
+            if len(closes) < 40:
+                continue
+            ma60 = sum(closes[-60:]) / min(60, len(closes))
+            above_ma60_map[c] = bool(closes[-1] >= ma60)
+            bbws = []
+            for k in range(20, len(closes)):
+                w = closes[k - 19:k + 1]
+                m = sum(w) / 20.0
+                sd = (sum((x - m) ** 2 for x in w) / 20.0) ** 0.5
+                bbws.append(4.0 * sd / max(1e-9, m))
+            cur_bbw = bbws[-1] if bbws else 0.2
+            bbw_p20 = sorted(bbws)[max(0, int(len(bbws) * 0.20))] if bbws else cur_bbw
+            ret20 = (closes[-1] / closes[-21] - 1.0) * 100.0 if len(closes) >= 21 else 0.0
+            amts = [float(v) for v in (sub["amount"].tolist() if "amount" in sub.columns else [0.0] * len(sub))]
+            vr = (amts[-1] / (sum(amts[-21:-1]) / 20.0 + 1.0)) if len(amts) >= 21 else 1.0
+            trn = float(sub["turnover"].iloc[-1]) if "turnover" in sub.columns and pd.notna(sub["turnover"].iloc[-1]) else 0.0
+            is_st = "ST" in str(r.get("name") or "").upper()
+
+            if rp < 20.0 and ((rp < 15.0 and cur_bbw <= bbw_p20) or (pct_v >= 4.0 and vr >= 1.8)):
+                tags = []
+                if rp < 15.0 and cur_bbw <= bbw_p20:
+                    tags.append(f"极低+窄幅压缩(BBW {cur_bbw:.3f}≤20%分位)")
+                if pct_v >= 4.0 and vr >= 1.8:
+                    tags.append(f"低位放量长阳(+{pct_v:.1f}%,量比{vr:.1f})")
+                surge_radar.append({
+                    "code": c, "name": r["name"], "price": px, "rank_pct": rp,
+                    "pct_chg": r.get("pct_chg"), "bbw": round(cur_bbw, 3), "vol_ratio": round(vr, 2),
+                    "signal": " + ".join(tags), "st_warn": "⚠ ST风险" if is_st else "",
+                })
+            if rp >= 85.0 and ret20 >= 25.0:
+                crash_codes.add(c)
+                lv = "🔴 高危暴跌区(20日>35%且高换手)" if (rp >= 90.0 and ret20 >= 35.0 and trn >= 8.0) else "🟠 高位暴涨警戒(20日≥25%)"
+                crash_alerts.append({
+                    "code": c, "name": r["name"], "price": px, "rank_pct": rp,
+                    "ret20_pct": round(ret20, 1), "turnover": round(trn, 2), "level": lv,
+                })
+        except Exception:
+            continue
+
+    surge_radar.sort(key=lambda x: x["rank_pct"])
+    crash_alerts.sort(key=lambda x: -x["ret20_pct"])
+
     buy_now: List[Dict[str, Any]] = []
     watch_lt10: List[Dict[str, Any]] = []
+    sat_lt50: List[Dict[str, Any]] = []
     rows_by_code = {r["code"]: r for r in rows}
 
     for r in rows:
@@ -22683,73 +22951,77 @@ def evaluate_my_trading_rules(codes: Optional[List[str]] = None, start: str = "2
         if StockDataFetcher._is_etf_code(c):
             continue
         rp = float(r["rank_pct"])
-        if rp >= 10.0:
-            continue
         px = float(r["current_price"])
         pct = r.get("pct_chg")
         pct_f = float(pct) if pct is not None else 0.0
-        # 用昨收（现价/(1+pct/100)）反算严格 -5% 买入触发价线
         prev_c = px / (1.0 + pct_f / 100.0) if (pct is not None and (1.0 + pct_f / 100.0) > 0) else px
-        trig_px = round(prev_c * 0.95, 2)
         shares_now = max(100, round(10000.0 / max(1e-6, px * 100.0)) * 100)
         amt_now = round(shares_now * px, 2)
         rt_fee_now = round(_a_share_trade_cost(amt_now, False) + _a_share_trade_cost(amt_now, True), 2)
         rt_fee_pct = round(rt_fee_now / max(1.0, amt_now) * 100.0, 3)
-
-        shares_trig = max(100, round(10000.0 / max(1e-6, trig_px * 100.0)) * 100)
-        amt_trig = round(shares_trig * trig_px, 2)
         is_st = "ST" in str(r.get("name") or "").upper()
-
-        # 实证校准三层止损：收盘跌破 -2.5×ATR14(主结构止损，防盘中洗盘) + 盘中-12%(灾备硬底) + 10日时间止损
         atr14 = _calc_recent_atr14(c, px)
         stop_atr_now = round(max(0.01, px - 2.5 * atr14), 2)
         stop_atr_pct_now = round((stop_atr_now / max(1e-6, px) - 1.0) * 100.0, 1)
         stop_cat_now = round(px * 0.88, 2)
-        stop_atr_trig = round(max(0.01, trig_px - 2.5 * atr14), 2)
-        stop_cat_trig = round(trig_px * 0.88, 2)
+        be_target_now = round(px * 1.06, 2)
+        be_stop_now = round(px * 1.004, 3 if px < 2.0 else 2)
 
-        item = {
-            "code": c,
-            "name": r["name"],
-            "current_price": px,
-            "pct_chg": pct,
-            "rank_pct": rp,
-            "rank_day": r["rank_day"],
-            "n_days": r["n_days"],
-            "min_price": r["min_price"],
-            "max_price": r["max_price"],
-            "atr14": round(atr14, 3),
-            "trigger_5pct_price": trig_px,
-            "gap_to_drop5_pct": round(pct_f - (-5.0), 2),
-            "shares_1w": shares_now,
-            "est_amt_1w": amt_now,
-            "rt_fee_yuan": rt_fee_now,
-            "rt_fee_pct": rt_fee_pct,
-            "stop_atr_price": stop_atr_now,
-            "stop_atr_pct": stop_atr_pct_now,
-            "stop_cat_price": stop_cat_now,
-            "stop_atr_at_trig": stop_atr_trig,
-            "stop_cat_at_trig": stop_cat_trig,
-            "tp_ref_price": round(px * 1.10, 2),
-            "shares_at_trig": shares_trig,
-            "est_amt_at_trig": amt_trig,
-            "is_st": is_st,
-            "st_warn": "⚠ ST防退市/±5%即跌停买不到风险" if is_st else "",
-            "window_status": "🟢 正处于14:30~15:00尾盘可买窗口" if in_tail_win else "⏳ 若14:30~15:00仍跌≥5%即可尾盘下单",
-        }
-        if pct is not None and pct_f <= -5.0:
-            buy_now.append(item)
-        else:
-            watch_lt10.append(item)
+        if rp < 10.0:
+            trig_px = round(prev_c * 0.95, 2)
+            shares_trig = max(100, round(10000.0 / max(1e-6, trig_px * 100.0)) * 100)
+            amt_trig = round(shares_trig * trig_px, 2)
+            stop_atr_trig = round(max(0.01, trig_px - 2.5 * atr14), 2)
+            stop_cat_trig = round(trig_px * 0.88, 2)
+            item = {
+                "code": c, "name": r["name"], "role": "core",
+                "current_price": px, "pct_chg": pct, "rank_pct": rp,
+                "rank_day": r["rank_day"], "n_days": r["n_days"],
+                "min_price": r["min_price"], "max_price": r["max_price"],
+                "atr14": round(atr14, 3), "trigger_5pct_price": trig_px,
+                "gap_to_drop5_pct": round(pct_f - (-5.0), 2),
+                "shares_1w": shares_now, "est_amt_1w": amt_now,
+                "rt_fee_yuan": rt_fee_now, "rt_fee_pct": rt_fee_pct,
+                "stop_atr_price": stop_atr_now, "stop_atr_pct": stop_atr_pct_now,
+                "stop_cat_price": stop_cat_now, "be_target_price": be_target_now, "be_stop_price": be_stop_now,
+                "stop_atr_trig": stop_atr_trig, "stop_atr_at_trig": stop_atr_trig, "stop_cat_at_trig": stop_cat_trig,
+                "tp_ref_price": round(px * 1.15, 2),
+                "shares_at_trig": shares_trig, "est_amt_at_trig": amt_trig,
+                "is_st": is_st, "st_warn": "⚠ ST防退市/±5%即跌停买不到风险" if is_st else "",
+                "window_status": "🟢 正处于14:30~15:00尾盘可买窗口" if in_tail_win else "⏳ 若14:30~15:00仍跌≥5%即可尾盘下单",
+            }
+            if pct is not None and pct_f <= -5.0:
+                buy_now.append(item)
+            else:
+                watch_lt10.append(item)
+        elif rp < 50.0 and (not is_st) and (c not in crash_codes) and (pct is not None and pct_f <= -3.0):
+            sat_lt50.append({
+                "code": c, "name": r["name"], "role": "sat",
+                "current_price": px, "pct_chg": pct, "rank_pct": rp,
+                "above_ma60": above_ma60_map.get(c, False),
+                "shares_1w": shares_now, "est_amt_1w": amt_now,
+                "stop_atr_price": stop_atr_now, "stop_atr_pct": stop_atr_pct_now,
+                "stop_cat_price": stop_cat_now, "be_target_price": be_target_now,
+                "unlocked": sat_unlocked,
+                "status_txt": ("🟢 >MA60强趋势回调可配1手(20%上限)" if above_ma60_map.get(c, False) else "🟡 10%~50%常规回调(优先选>MA60)") if sat_unlocked else "🔒 大盘破MA20：卫星仓自动锁闭不开仓",
+            })
 
-    # 当日跌越多越排前面；候补按距离 -5% 触发最近排序
     buy_now.sort(key=lambda x: (x["pct_chg"] if x["pct_chg"] is not None else 0.0, x["rank_pct"]))
     watch_lt10.sort(key=lambda x: (x["gap_to_drop5_pct"], x["rank_pct"]))
+    sat_lt50.sort(key=lambda x: (not x["above_ma60"], x["pct_chg"] if x["pct_chg"] is not None else 0.0, x["rank_pct"]))
 
-    # 2) 次日早盘卖出清单
+    # 2) A4 实证保本卖出与持仓跟踪（前5天等待期仅-12%灾备 -> 过5天-2.5×ATR14 -> +6%卖半推+0.40%保本 -> +15%/60天止盈）
     sell_stocks: List[Dict[str, Any]] = []
+    unrealized_pnl_sum = 0.0
+    core_slots_used = 0
+    sat_slots_used = 0
     for idx, lot in enumerate(st.get("stock_lots") or []):
         c = lot["code"]
+        role = "sat" if str(lot.get("role") or "") == "sat" else "core"
+        if role == "sat":
+            sat_slots_used += 1
+        else:
+            core_slots_used += 1
         r = rows_by_code.get(c)
         cur = float(r["current_price"]) if r else float(lot["buy_price"])
         bp = float(lot["buy_price"])
@@ -22757,38 +23029,48 @@ def evaluate_my_trading_rules(codes: Optional[List[str]] = None, start: str = "2
         buy_amt = sh * bp
         sell_amt = sh * cur
         net_pnl = sell_amt - buy_amt - _a_share_trade_cost(buy_amt, False) - _a_share_trade_cost(sell_amt, True)
+        unrealized_pnl_sum += net_pnl
         net_pct = net_pnl / max(1.0, buy_amt) * 100.0
         can_sell_t1 = str(lot.get("buy_date") or "") < today_d
-        # 三层止损：结构收盘 -2.5×ATR14（约-8%）+ 灾备硬底 -12% + 第10个交易日(≈14自然日)仍亏时间止损
         atr_l = _calc_recent_atr14(c, bp)
         sl_atr_p = round(max(0.01, bp - 2.5 * atr_l), 2)
         sl_cat_p = round(bp * 0.88, 2)
+        be_armed = bool(lot.get("be_armed"))
+        half_sold = bool(lot.get("half_sold"))
+        be_stop_p = float(lot.get("be_stop_price") or round(bp * 1.004, 3 if bp < 2.0 else 2))
         try:
             days_held = (dt.date.today() - dt.datetime.strptime(str(lot.get("buy_date") or today_d), "%Y-%m-%d").date()).days
         except Exception:
             days_held = 0
+
+        effective_stop = be_stop_p if be_armed else (sl_cat_p if days_held <= 5 else sl_atr_p)
         if not can_sell_t1:
-            advice = f"T+1锁定中（今日买入次日可卖 · 收盘止损{sl_atr_p} / 灾备{sl_cat_p}）"
+            advice = f"T+1锁定中（前5天等待期防洗盘仅守灾备 -12%={sl_cat_p} ｜ 涨至{round(bp*1.06,2)}卖半推保本）"
         elif cur <= sl_cat_p:
-            advice = f"🚨 触及 -12% 灾备硬止损线({sl_cat_p})！立即执行清仓防黑天鹅连续破位"
-        elif cur <= sl_atr_p:
-            advice = f"🔴 跌破 2.5×ATR 结构止损线({sl_atr_p})：若收盘仍在此下方建议止损退出（防盘中毛刺，不抗深度破位）"
-        elif days_held >= 14 and net_pct < 0:
-            advice = f"⏰ 时间止损提醒（已拿{days_held}自然日仍浮亏 {net_pct:+.2f}%），未如期回弹建议释放资金"
-        elif net_pct >= 10.0:
-            advice = f"🔴 盈利达 {net_pct:+.2f}% (≥+10%)，波段止盈落袋！"
-        elif net_pct >= 1.0 and in_morn_win:
-            advice = f"🔔 早盘(10:00~11:00)已覆盖税费且盈利 {net_pct:+.2f}%，按规则止盈卖出"
-        elif in_morn_win:
-            advice = f"⚡ 到10:00~11:00早盘窗口：原规则可卖；但当前净{net_pct:+.2f}%，实证拿2~5天胜率61%+，止损防守放在 {sl_atr_p}(收盘) / {sl_cat_p}(灾备)"
+            advice = f"🚨 触及 -12% 灾备硬止损({sl_cat_p})！立即全清保本"
+        elif be_armed and cur <= be_stop_p:
+            advice = f"🛡️ 触及 +0.40% 过税费保本止损线({be_stop_p})！余仓平保出局，绝不让盈利单变亏损单"
+        elif (not be_armed) and days_held > 5 and cur <= sl_atr_p:
+            advice = f"🔴 已过5天等待期且跌破 -2.5×ATR14({sl_atr_p})：若收盘仍在其下立即止损退出"
+        elif net_pct >= 15.0:
+            advice = f"🎯 盈利达 {net_pct:+.2f}% (≥+15%)！达到核心目标止盈线，全仓落袋"
+        elif (not be_armed) and net_pct >= 6.0:
+            advice = f"🟢 盈利达 {net_pct:+.2f}% (≥+6%，远超税费)！先卖一半(50%)落袋，余仓止损上移至 {be_stop_p}(+0.40%)"
+        elif days_held <= 5:
+            advice = f"⏳ 前5天等待期内(第{days_held}天 · 抗洗盘仅挂灾备 {sl_cat_p})，涨至 +6%({round(bp*1.06,2)})先卖半推保本"
+        elif days_held >= 60:
+            advice = f"⏰ 60天等待周期到期（当前 {net_pct:+.2f}%），按体系规则平仓释放资金"
         else:
-            advice = f"持有等回弹（收盘止损 {sl_atr_p} ｜ 灾备硬底 {sl_cat_p} ｜ 10天不红时间止损）"
+            advice = f"持有等待回弹（有效止损 {effective_stop} ｜ +6%卖半推{be_stop_p}保本 ｜ 目标+15%/60天）"
+
         sell_stocks.append({
-            "index": idx, "code": c, "name": lot.get("name", c),
+            "index": idx, "code": c, "name": lot.get("name", c), "role": role,
             "buy_date": lot.get("buy_date"), "buy_price": bp, "shares": sh,
             "current_price": cur, "net_pnl_yuan": round(net_pnl, 2), "net_pnl_pct": round(net_pct, 2),
-            "stop_atr_price": sl_atr_p, "stop_cat_price": sl_cat_p, "days_held": days_held,
-            "scaled_now": compute_scaled_exit_plan(bp, sh, cur_price=cur, tp_full_pct=5.0, sl_full_pct=5.0, tranches=4)["now"],
+            "stop_atr_price": sl_atr_p, "stop_cat_price": sl_cat_p,
+            "be_armed": be_armed, "half_sold": half_sold, "be_stop_price": be_stop_p,
+            "effective_stop": effective_stop, "days_held": days_held,
+            "scaled_now": compute_scaled_exit_plan(bp, sh, cur_price=cur, tp_full_pct=15.0, sl_full_pct=5.0, tranches=4)["now"],
             "can_sell_t1": can_sell_t1, "advice": advice,
         })
 
@@ -22840,55 +23122,104 @@ def evaluate_my_trading_rules(codes: Optional[List[str]] = None, start: str = "2
             "sell_flag": sell_flag, "action": action_txt,
         })
 
-    mkt_guard = _compute_sh_market_guard(use_live=use_live) if include_market_guard else {}
+    # 4) 体系总控台状态：保本优先(-15%总防线) + 季度+10%锁利收手 + 80/20槽位闸门
+    cap = max(1000.0, float(acc.get("capital") or 50000.0))
+    q_realized = float(acc.get("quarter_realized_pnl") or 0.0)
+    q_total_pnl = q_realized + unrealized_pnl_sum
+    q_pnl_pct = q_total_pnl / cap * 100.0
+    q_locked = bool(q_pnl_pct >= 10.0)
+    cur_equity = cap + q_total_pnl
+    peak_eq = max(cap, float(acc.get("peak_equity") or cap), cur_equity)
+    dd_pct = min(0.0, (cur_equity / max(1.0, peak_eq) - 1.0) * 100.0)
+    dd_halted = bool(dd_pct <= -15.0)
+    if dd_halted:
+        op_mode = "🔴 总净值回撤触发 -15% 硬熔断 · 暂停所有新开仓，仅执行防守清仓"
+    elif q_locked:
+        op_mode = f"🟣 {acc.get('quarter_label')} 季度盈利已达 {q_pnl_pct:+.2f}% (≥+10%) · 锁利停手休息，仅守保本卖单"
+    elif not sat_unlocked:
+        op_mode = "🟡 大盘跌破 MA20 · 20% 卫星仓自动锁闭，仅允许 80% 核心 <10% 极低位低吸"
+    else:
+        op_mode = "🟢 保本优先体系正常运行 · 80%核心(<10%) + 20%卫星(10~50%,大盘>MA20解锁)"
+
+    system_status = {
+        "capital": round(cap, 2),
+        "peak_equity": round(peak_eq, 2),
+        "cur_equity": round(cur_equity, 2),
+        "dd_pct": round(dd_pct, 2),
+        "dd_halted": dd_halted,
+        "quarter_label": str(acc.get("quarter_label") or _cur_quarter_label()),
+        "quarter_realized_pnl": round(q_realized, 2),
+        "quarter_unrealized_pnl": round(unrealized_pnl_sum, 2),
+        "quarter_total_pnl": round(q_total_pnl, 2),
+        "quarter_pnl_pct": round(q_pnl_pct, 2),
+        "quarter_target_pct": 10.0,
+        "quarter_locked": q_locked,
+        "sat_unlocked": sat_unlocked,
+        "core_slots_used": core_slots_used,
+        "core_slots_max": 4,
+        "sat_slots_used": sat_slots_used,
+        "sat_slots_max": 1,
+        "can_open_core": (not dd_halted) and (not q_locked) and (core_slots_used < 4),
+        "can_open_sat": (not dd_halted) and (not q_locked) and sat_unlocked and (sat_slots_used < 1),
+        "operating_mode": op_mode,
+        "rules_summary": "A4保本架构：5天等洗盘(-12%灾备) → 过5天(-2.5×ATR14) → +6%卖半推+0.40%保本 → +15%/60天收手；季达+10%停手",
+    }
 
     return {
         "as_of": summ.get("as_of") or today_d,
         "now_time": now_hm,
         "in_tail_window": in_tail_win,
         "in_morning_window": in_morn_win,
+        "system_status": system_status,
         "buy_now": buy_now,
         "watch_lt10": watch_lt10,
+        "sat_lt50": sat_lt50,
         "sell_stocks": sell_stocks,
         "fund_alerts": fund_alerts,
         "market_guard": mkt_guard,
-        "disclaimer": "个人交易规则提醒台按你设定的排位/跌幅/限额客观扫描，低位与历史回弹不保证未来必然盈利，不构成投资建议、盈亏自负。",
+        "surge_radar": surge_radar,
+        "crash_alerts": crash_alerts,
+        "disclaimer": "个人保本优先交易体系按设定排位/ATR/止盈规则客观扫描，低位与历史回弹不保证未来盈利，不构成投资建议、盈亏自负。",
     }
 
 
 def format_my_rules_markdown(rep: Dict[str, Any]) -> str:
-    """生成每日可买入清单 + 低位候补触发价 + 基金(+5%/+10%) + 大盘ATR防线的完整推送 Markdown。"""
+    """生成『保本优先 · 盈利为辅』完整交易体系每日推送 Markdown。"""
     bn = rep.get("buy_now") or []
     wl = rep.get("watch_lt10") or []
+    sl = rep.get("sat_lt50") or []
     ss = rep.get("sell_stocks") or []
     fa = rep.get("fund_alerts") or []
     mg = rep.get("market_guard") or {}
+    sy = rep.get("system_status") or {}
 
     lines = [
-        f"## 🎯 每日专属买点清单 · {rep.get('as_of', '-')}（扫描时刻 {rep.get('now_time', '-')}）",
-        f"- **股票买规**：`2019~2026 历史排位 < 10%` 且 `当日跌 ≥ 5%（尾盘 14:30~15:00 下单，单笔约 1 万元锁 ~5 元佣金）`",
-        f"- **当前可买入**：**`{len(bn)}` 只** ｜ **<10% 低位候补（已算好 -5% 触发价）**：**`{len(wl)}` 只**",
+        f"## 🛡️ 保本优先·盈利为辅 每日体系清单 · {rep.get('as_of', '-')}（{rep.get('now_time', '-')}）",
+        f"- **运行状态**：{sy.get('operating_mode', '-')}",
+        f"- **总资金与季度目标**：本金 `¥{sy.get('capital', 50000):.0f}` ｜ `{sy.get('quarter_label', '-')}` 季度累计 **`{sy.get('quarter_pnl_pct', 0.0):+.2f}%` / +10.0%**（`{'已达标锁利收手' if sy.get('quarter_locked') else '未达标继续纪律扫描'}`）｜ 净值回撤 **`{sy.get('dd_pct', 0.0):.2f}%`**（`-15%`硬熔断）",
+        f"- **仓位闸门**：80%核心 `<10%` 已用 **{sy.get('core_slots_used', 0)}/4手** ｜ 20%卫星 `<50%` **{'🟢 已解锁' if sy.get('sat_unlocked') else '🔒 已锁闭(大盘破MA20)'}**（已用 **{sy.get('sat_slots_used', 0)}/1手**）",
+        f"- **止损保本铁律**：`{sy.get('rules_summary', '')}`",
         "",
-        "### 🟢 一、今日直接满足【可以买入】标的（排位<10% 且 当日跌≥5%）",
+        "### 🟢 一、80%核心仓今日直接满足【可以买入】（排位<10% 且 当日跌≥5%）",
     ]
     if bn:
         lines.extend([
-            "| 代码/名称 | 现价 | 今日涨跌% | 2019排位% | 1万整手买法 | 收盘止损 / 灾备(-12%) | 提示 |",
-            "|---|---:|---:|---:|---|---|---|",
+            "| 代码/名称 | 现价 | 今日涨跌% | 2019排位% | 1万整手 | 前5天灾备(-12%) / 过5天ATR止损 | +6%卖半推保本价 | 提示 |",
+            "|---|---:|---:|---:|---|---|---|---|",
         ])
         for x in bn:
             lines.append(
                 f"| {x['code']} {x['name']} | {x['current_price']} | **{x['pct_chg']:+.2f}%** | "
                 f"**{x['rank_pct']:.1f}%** | **{x['shares_1w']}股** (¥{x['est_amt_1w']:.0f}) | "
-                f"{x['stop_atr_price']}({x['stop_atr_pct']}%) / **{x['stop_cat_price']}** | {x['st_warn'] or x['window_status']} |"
+                f"**{x['stop_cat_price']}** / {x['stop_atr_price']}({x['stop_atr_pct']}%) | {x.get('be_target_price','-')}→保{x.get('be_stop_price','-')} | {x['st_warn'] or x['window_status']} |"
             )
     else:
-        lines.append("- 今日暂无同时满足「2019排位<10% 且 当日跌幅≥5%」的标的（保持空仓等待，无匹配不硬买）。")
+        lines.append("- 今日暂无同时满足「2019排位<10% 且 当日跌幅≥5%」的核心买点（保持空仓等待，无匹配不硬买）。")
 
-    lines.extend(["", "### 🟡 二、今日重点盯盘【<10% 低位候补雷达】（提前算好 -5% 触发价与止损底线）"])
+    lines.extend(["", "### 🟡 二、80%核心【<10% 低位候补雷达】（提前算好 -5% 触发价与止损底线）"])
     if wl:
         lines.extend([
-            "| 代码/名称 | 现价 | 今日涨跌% | 2019排位% | 跌5%买入参考价 | 距触发还差 | 若触及买1万(止损线/灾备) |",
+            "| 代码/名称 | 现价 | 今日涨跌% | 2019排位% | 跌5%买入参考价 | 距触发还差 | 触发买1万(止损线/灾备) |",
             "|---|---:|---:|---:|---:|---:|---|",
         ])
         for x in wl:
@@ -22900,14 +23231,30 @@ def format_my_rules_markdown(rep: Dict[str, Any]) -> str:
     else:
         lines.append("- （当前无 2019~2026 排位 <10% 的候补标的）")
 
-    if ss:
-        lines.extend(["", "### 🔔 三、次日早盘卖出/持仓提醒（10:00~11:00）"])
-        lines.append("| 代码/名称 | 买入价/股数 | 现价 | 扣费净盈亏 | 操作提示 |")
-        lines.append("|---|---|---:|---:|---|")
-        for s_item in ss:
+    lines.extend(["", f"### 🟠 二B、20% 稳健卫星平滑仓（10%~50% + 跌≥3%，非ST/非黑名单 · **{'🟢 大盘≥MA20 已解锁' if sy.get('sat_unlocked') else '🔒 大盘破MA20 锁闭中'}**）"])
+    if sl:
+        lines.extend([
+            "| 代码/名称 | 现价 | 今日涨跌% | 2019排位% | >MA60趋势 | 1万整手(灾备/ATR) | 状态 |",
+            "|---|---:|---:|---:|:---:|---|---|",
+        ])
+        for s_x in sl[:10]:
             lines.append(
-                f"| {s_item['code']} {s_item['name']} | {s_item['buy_price']}×{s_item['shares']}股 | "
-                f"{s_item['current_price']} | {s_item['net_pnl_yuan']:+.1f}元 ({s_item['net_pnl_pct']:+.2f}%) | {s_item['advice']} |"
+                f"| {s_x['code']} {s_x['name']} | {s_x['current_price']} | {s_x['pct_chg']:+.2f}% | {s_x['rank_pct']:.1f}% | "
+                f"{'🟢 是' if s_x['above_ma60'] else '⚪ 否'} | {s_x['shares_1w']}股 (底{s_x['stop_cat_price']}/止{s_x['stop_atr_price']}) | {s_x['status_txt']} |"
+            )
+    else:
+        lines.append("- 今日暂无满足「10%~50% 且 跌≥3%」的稳健卫星候补。")
+
+    if ss:
+        lines.extend(["", "### 🔔 三、持仓 A4 保本卖点跟踪（5天等洗盘 · +6%卖半推+0.40%保本 · +15%/60天收手）"])
+        lines.append("| 仓位/代码 | 买入价/股数(天数) | 现价 | 扣费净盈亏 | 有效止损线 | 体系操作指令 |")
+        lines.append("|---|---|---:|---:|---:|---|")
+        for s_item in ss:
+            r_tag = "卫星20%" if s_item.get("role") == "sat" else "核心80%"
+            lines.append(
+                f"| [{r_tag}] {s_item['code']} {s_item['name']} | {s_item['buy_price']}×{s_item['shares']}股 ({s_item.get('days_held',0)}天) | "
+                f"{s_item['current_price']} | {s_item['net_pnl_yuan']:+.1f}元 ({s_item['net_pnl_pct']:+.2f}%) | "
+                f"{s_item.get('effective_stop','-')} {'(BE已护)' if s_item.get('be_armed') else ''} | {s_item['advice']} |"
             )
 
     lines.extend(["", "### 💰 四、基金/ETF 仓位限额（1500/2500）与 +5%/+10% 止盈"])
@@ -22927,28 +23274,43 @@ def format_my_rules_markdown(rep: Dict[str, Any]) -> str:
             f"- `MA20`: **{mg['ma20']}** ｜ `MA60`: **{mg['ma60']}** ｜ `2.5×ATR20 追踪防线`: **{mg['trail_stop_level']}**（距破位 **{mg['dist_to_stop_pct']:+.2f}%**）",
             f"- 波动率目标建议总仓位上限：**`{mg['vol_target_cap_pct']:.0f}%`**（{mg['note']}）",
         ])
+    sr = rep.get("surge_radar") or []
+    ca = rep.get("crash_alerts") or []
+    lines.extend(["", "### 📡 六、大涨潜伏(低位压缩/放量点火) & 高位暴涨暴跌警报雷达"])
+    if sr:
+        for s_r in sr:
+            lines.append(f"- 🟢 **潜伏/点火** `{s_r['code']} {s_r['name']}` 现价 {s_r['price']}（排位 {s_r['rank_pct']:.1f}%）：{s_r['signal']} {s_r['st_warn']}")
+    else:
+        lines.append("- 🟢 潜伏/点火雷达：今日暂无同时命中「极低位<15%且布林最窄20%压缩」或「低位<20%放量长阳」的标的")
+    if ca:
+        for c_a in ca:
+            lines.append(f"- 🔴 **暴跌警戒** `{c_a['code']} {c_a['name']}` 现价 {c_a['price']}（排位 {c_a['rank_pct']:.1f}%）：20日涨 **{c_a['ret20_pct']:+.1f}%** · 换手 {c_a['turnover']}% → {c_a['level']}")
+    else:
+        lines.append("- 🔴 暴跌警戒雷达：今日无高位(≥85%) + 20日暴涨≥25% 过热标的")
     lines.extend(["", f"> ⚠ {rep.get('disclaimer', '')}"])
     return "\n".join(lines)
 
 
 def my_rules_report_html(rep: Dict[str, Any]) -> str:
-    """交互式【我的每日可买清单 + 基金1500/2500止盈 + 股票尾盘买/早盘卖记录】网页。"""
+    """交互式『保本优先 · 盈利为辅』个人每日交易体系总控台。"""
     import html as _html
     bn = rep.get("buy_now") or []
     wl = rep.get("watch_lt10") or []
+    sl = rep.get("sat_lt50") or []
     ss = rep.get("sell_stocks") or []
     fa = rep.get("fund_alerts") or []
     mg = rep.get("market_guard") or {}
+    sy = rep.get("system_status") or {}
 
     bn_rows = "".join(
         f'<tr><td><b>{x["code"]} {x["name"]}</b><div class="mu">{_html.escape(x["st_warn"] or x["window_status"])}</div></td>'
         f'<td>{x["current_price"]}</td><td style="color:#22c55e;font-weight:700">{x["pct_chg"]:+.2f}%</td>'
         f'<td style="color:#38bdf8;font-weight:700">{x["rank_pct"]:.1f}%</td>'
         f'<td><b>{x["shares_1w"]}股</b> (¥{x["est_amt_1w"]:.0f})<div class="mu">双向税费¥{x["rt_fee_yuan"]}</div></td>'
-        f'<td>收盘 <b>{x["stop_atr_price"]}</b> ({x["stop_atr_pct"]}%)<div class="mu" style="color:#f87171">灾备(-12%) {x["stop_cat_price"]}</div></td>'
-        f'<td><button onclick="fillPlan(\'{x["code"]}\',{x["current_price"]},{x["shares_1w"]})" style="background:#059669">算分批单</button> <button onclick="logBuy(\'{x["code"]}\',\'{_html.escape(x["name"])}\',{x["current_price"]},{x["shares_1w"]})">记买入</button></td></tr>'
+        f'<td>前5天灾备 <b style="color:#f87171">{x["stop_cat_price"]}</b><div class="mu">过5天收盘ATR {x["stop_atr_price"]} · +6%({x.get("be_target_price","-")})卖半</div></td>'
+        f'<td><button onclick="fillPlan(\'{x["code"]}\',{x["current_price"]},{x["shares_1w"]})" style="background:#059669">算分批单</button> <button onclick="logBuy(\'{x["code"]}\',\'{_html.escape(x["name"])}\',{x["current_price"]},{x["shares_1w"]},\'core\')">记核心买入</button></td></tr>'
         for x in bn
-    ) or '<tr><td colspan="7" class="mu">今日暂无同时满足【2019排位<10% 且 当日跌幅≥5%】的标的（不满足规则时耐心空仓等待）。</td></tr>'
+    ) or '<tr><td colspan="7" class="mu">今日暂无同时满足【2019排位<10% 且 当日跌幅≥5%】的核心买点（保本第一，无匹配耐心空仓等待）。</td></tr>'
 
     wl_rows = "".join(
         f'<tr><td><b>{x["code"]} {x["name"]}</b><div class="mu">{_html.escape(x["st_warn"])}</div></td>'
@@ -22959,13 +23321,27 @@ def my_rules_report_html(rep: Dict[str, Any]) -> str:
         for x in wl
     ) or '<tr><td colspan="7" class="mu">暂无 <10% 候补标的</td></tr>'
 
+    sat_rows = "".join(
+        f'<tr><td><b>{x["code"]} {x["name"]}</b><div class="mu">{_html.escape(x["status_txt"])}</div></td>'
+        f'<td>{x["current_price"]}</td><td style="color:#22c55e">{x["pct_chg"]:+.2f}%</td>'
+        f'<td style="color:#fbbf24">{x["rank_pct"]:.1f}%</td>'
+        f'<td>{"🟢 &gt;MA60" if x["above_ma60"] else "⚪ 弱于MA60"}</td>'
+        f'<td>{x["shares_1w"]}股 (灾备{x["stop_cat_price"]} / 过5天{x["stop_atr_price"]})</td>'
+        f'<td>{"<button onclick=\"logBuy(\x27" + x["code"] + "\x27,\x27" + _html.escape(x["name"]) + "\x27," + str(x["current_price"]) + "," + str(x["shares_1w"]) + ",\x27sat\x27)\" style=\"background:#d97706\">记卫星买入</button>" if x["unlocked"] else "<span class=\"mu\">🔒 MA20下锁闭</span>"}</td></tr>'
+        for x in sl
+    ) or '<tr><td colspan="7" class="mu">今日暂无满足「10%~50% 且 当日跌≥3%」的稳健卫星候补（非ST/非高危）</td></tr>'
+
     ss_rows = "".join(
-        f'<tr><td><b>{s_i["code"]} {s_i["name"]}</b></td><td>{s_i["buy_price"]} × {s_i["shares"]}股 ({s_i["buy_date"]})</td>'
-        f'<td>{s_i["current_price"]}</td><td style="color:{"#ef4444" if s_i["net_pnl_yuan"]>=0 else "#22c55e"}">{s_i["net_pnl_yuan"]:+.1f}元 ({s_i["net_pnl_pct"]:+.2f}%)</td>'
-        f'<td><b>{s_i.get("scaled_now",{}).get("zone","-")}</b> → 累计应卖 <b>{s_i.get("scaled_now",{}).get("target_sell_shares",0)}股</b> ({s_i.get("scaled_now",{}).get("target_sell_pct",0)}%)<div class="mu">{_html.escape(s_i["advice"])}</div></td>'
-        f'<td><button onclick="fillPlan(\'{s_i["code"]}\',{s_i["buy_price"]},{s_i["shares"]})" style="background:#059669">阶梯</button> <button style="background:#475569" onclick="rmLot({s_i["index"]})">移除</button></td></tr>'
+        f'<tr><td><b>{s_i["code"]} {s_i["name"]}</b> <span class="mu">[{"卫星20%" if s_i.get("role")=="sat" else "核心80%"}]</span></td>'
+        f'<td>{s_i["buy_price"]} × {s_i["shares"]}股 ({s_i["buy_date"]} · 第{s_i.get("days_held",0)}天)</td>'
+        f'<td>{s_i["current_price"]}<div class="mu">有效止损 <b>{s_i.get("effective_stop","-")}</b> {"🛡️BE护航" if s_i.get("be_armed") else ""}</div></td>'
+        f'<td style="color:{"#ef4444" if s_i["net_pnl_yuan"]>=0 else "#22c55e"}">{s_i["net_pnl_yuan"]:+.1f}元 ({s_i["net_pnl_pct"]:+.2f}%)</td>'
+        f'<td><b>{s_i.get("scaled_now",{}).get("zone","-")}</b> → 应卖 <b>{s_i.get("scaled_now",{}).get("target_sell_shares",0)}股</b><div class="mu">{_html.escape(s_i["advice"])}</div></td>'
+        f'<td><button onclick="markBeHalf({s_i["index"]},{s_i["current_price"]})" style="background:#0284c7" title="涨+6%先卖半仓并推+0.40%保本">+6%卖半保本</button> '
+        f'<button onclick="fillPlan(\'{s_i["code"]}\',{s_i["buy_price"]},{s_i["shares"]})" style="background:#059669">阶梯</button> '
+        f'<button style="background:#475569" onclick="rmLot({s_i["index"]})">移除</button></td></tr>'
         for s_i in ss
-    ) or '<tr><td colspan="6" class="mu">暂无登记短线买入持仓（上方点「记买入」后，自动显示按±5%公式当前应卖多少股与三层止损）。</td></tr>'
+    ) or '<tr><td colspan="6" class="mu">暂无登记短线买入持仓（上方点「记核心买入/记卫星买入」后，自动跟踪 5天等待期 · +6%卖半推+0.40%保本 · +15%/60天收手）。</td></tr>'
 
     fa_rows = "".join(
         f'<tr><td><b>{f["code"]} {f["name"]}</b></td><td>{f["tier_label"]}</td>'
@@ -22977,17 +23353,37 @@ def my_rules_report_html(rep: Dict[str, Any]) -> str:
         for f in fa
     )
 
-    mg_txt = f"上证 <b>{mg.get('price','-')}</b> ({mg.get('status','-')}) · MA20 <b>{mg.get('ma20','-')}</b> · 2.5×ATR防线 <b>{mg.get('trail_stop_level','-')}</b> (距破位 {mg.get('dist_to_stop_pct','-')}% ) · 波动率建议仓位上限 <b>{mg.get('vol_target_cap_pct',100)}%</b>" if mg else "暂无大盘数据"
+    mg_txt = f"上证 <b>{mg.get('price','-')}</b> ({mg.get('status','-')}) · MA20 <b>{mg.get('ma20','-')}</b> · 2.5×ATR防线 <b>{mg.get('trail_stop_level','-')}</b> (距破位 {mg.get('dist_to_stop_pct','-')}% ) · 波动率上限 <b>{mg.get('vol_target_cap_pct',100)}%</b>" if mg else "暂无大盘数据"
+
+    sr_rows = "".join(
+        f'<tr><td><b>{r["code"]} {r["name"]}</b><div class="mu">{_html.escape(r["st_warn"])}</div></td>'
+        f'<td>{r["price"]}</td><td style="color:#38bdf8">{r["rank_pct"]:.1f}%</td>'
+        f'<td style="color:#34d399">{_html.escape(r["signal"])}</td></tr>'
+        for r in (rep.get("surge_radar") or [])
+    ) or '<tr><td colspan="4" class="mu">暂无低位极窄压缩或放量点火标的</td></tr>'
+
+    ca_rows = "".join(
+        f'<tr><td><b>{r["code"]} {r["name"]}</b></td><td>{r["price"]}</td>'
+        f'<td style="color:#f59e0b">{r["rank_pct"]:.1f}%</td>'
+        f'<td style="color:#ef4444">20日 <b>{r["ret20_pct"]:+.1f}%</b> · 换手 {r["turnover"]}%<div class="mu">{_html.escape(r["level"])}</div></td></tr>'
+        for r in (rep.get("crash_alerts") or [])
+    ) or '<tr><td colspan="4" class="mu">暂无高位(≥85%) + 20日暴涨≥25% 警戒标的</td></tr>'
+
+    q_pct = float(sy.get("quarter_pnl_pct") or 0.0)
+    q_bar = max(0.0, min(100.0, q_pct / 10.0 * 100.0))
+    sat_badge = '<span style="color:#34d399;font-weight:700">🟢 大盘≥MA20 · 20%卫星已解锁</span>' if sy.get("sat_unlocked") else '<span style="color:#f59e0b;font-weight:700">🔒 大盘破MA20 · 20%卫星锁闭中</span>'
 
     return f"""<!DOCTYPE html>
 <html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>我的每日可买清单 · 基金止盈 & 尾盘低位策略台</title>
+<title>保本优先·盈利为辅 交易体系总控台 & 我的每日可买清单</title>
 <style>
   body {{ margin:0; padding:14px; background:#090d16; color:#f1f5f9; font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif; font-size:13px; }}
   .wrap {{ max-width:1320px; margin:0 auto; }}
   .card {{ background:#111827; border:1px solid #263147; border-radius:10px; padding:12px 14px; margin-bottom:12px; }}
   .row {{ display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; }}
+  .kpi-grid {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(210px,1fr)); gap:8px; margin-top:8px; }}
+  .kpi {{ background:#0b1220; border:1px solid #1e293b; border-radius:8px; padding:8px 10px; }}
   table {{ width:100%; border-collapse:collapse; margin-top:8px; font-size:12.5px; }}
   th, td {{ padding:7px 8px; border-bottom:1px solid #1e293b; text-align:left; }}
   th {{ color:#94a3b8; background:#0f172a; }}
@@ -22995,10 +23391,10 @@ def my_rules_report_html(rep: Dict[str, Any]) -> str:
   button, a.btn {{ background:#2563eb; color:#fff; border:none; border-radius:6px; padding:5px 10px; font-size:12px; cursor:pointer; text-decoration:none; }}
   input, select {{ background:#020617; color:#fff; border:1px solid #334155; border-radius:6px; padding:5px 7px; font-size:12px; }}
 </style></head><body><div class="wrap">
-<div class="card">
+<div class="card" style="border-color:#1d4ed8">
   <div class="row">
-    <div><b style="font-size:17px">🎯 我的每日可买清单与基金止盈提醒</b>
-      <span class="mu" style="margin-left:8px">截至 {rep.get('as_of','-')} {rep.get('now_time','')} ｜ 今日可买 <b>{len(bn)}</b> 只 ｜ &lt;10%候补 <b>{len(wl)}</b> 只</span></div>
+    <div><b style="font-size:17px">🛡️ 保本优先·盈利为辅 交易体系总控台 ｜ 我的每日可买清单与基金止盈提醒</b>
+      <span class="mu" style="margin-left:8px">截至 {rep.get('as_of','-')} {rep.get('now_time','')} ｜ 核心可买 <b>{len(bn)}</b> ｜ &lt;10%候补 <b>{len(wl)}</b> ｜ 卫星&lt;50% <b>{len(sl)}</b></span></div>
     <div style="display:flex;gap:6px;flex-wrap:wrap">
       <button onclick="location.reload()">⚡ 刷新实时行情</button>
       <a class="btn" style="background:#334155" href="/price_pos">排位指针↗</a>
@@ -23007,22 +23403,51 @@ def my_rules_report_html(rep: Dict[str, Any]) -> str:
       <a class="btn" style="background:#334155" href="/">实时看板↗</a>
     </div>
   </div>
-  <div style="margin-top:8px;padding:8px;background:#0b1220;border-radius:6px">🛡️ <b>大盘防线</b>：{mg_txt}</div>
+  <div style="margin-top:8px;padding:8px 10px;background:#0b1220;border-radius:6px;border-left:4px solid {"#ef4444" if sy.get("dd_halted") else ("#a855f7" if sy.get("quarter_locked") else "#10b981")}">
+    <b>{_html.escape(sy.get("operating_mode",""))}</b>
+    <div class="mu" style="margin-top:3px">{_html.escape(sy.get("rules_summary",""))}</div>
+  </div>
+  <div class="kpi-grid">
+    <div class="kpi">
+      <div class="mu">{_html.escape(sy.get("quarter_label",""))} 季度 +10% 盈利收手进度</div>
+      <div style="font-size:16px;font-weight:700;color:{"#a855f7" if sy.get("quarter_locked") else "#38bdf8"}">{q_pct:+.2f}% <span class="mu">/ +10.0% (¥{sy.get("quarter_total_pnl",0):+.0f})</span></div>
+      <div style="height:6px;background:#1e293b;border-radius:4px;margin-top:4px;overflow:hidden"><div style="width:{q_bar:.0f}%;height:100%;background:{"#a855f7" if sy.get("quarter_locked") else "#10b981"}"></div></div>
+    </div>
+    <div class="kpi">
+      <div class="mu">账户总防线（-15% 回撤硬熔断）</div>
+      <div style="font-size:16px;font-weight:700;color:{"#ef4444" if sy.get("dd_halted") else "#22c55e"}">{sy.get("dd_pct",0.0):.2f}% <span class="mu">/ -15.0% (本金¥{sy.get("capital",50000):.0f})</span></div>
+      <div class="mu" style="margin-top:3px">本金 <input id="accCap" type="number" value="{sy.get('capital',50000)}" style="width:68px"> 已落袋 <input id="accQpnl" type="number" value="{sy.get('quarter_realized_pnl',0)}" style="width:62px"> <button onclick="saveAcc()" style="padding:2px 6px">更新</button></div>
+    </div>
+    <div class="kpi">
+      <div class="mu">80%核心 + 20%卫星 槽位分配</div>
+      <div style="font-size:15px;font-weight:700">核心 {sy.get("core_slots_used",0)}/4手 · 卫星 {sy.get("sat_slots_used",0)}/1手</div>
+      <div class="mu" style="margin-top:3px">{sat_badge}</div>
+    </div>
+    <div class="kpi">
+      <div class="mu">🛡️ 大盘数学防线</div>
+      <div style="font-size:12px;margin-top:2px">{mg_txt}</div>
+    </div>
+  </div>
 </div>
 
 <div class="card" style="border-color:#059669">
-  <b>🟢 一、今日直接满足【可以买入】标的（2019~2026排位&lt;10% 且 当日跌≥5%，单笔约1万元锁定5元佣金）</b>
-  <table><tr><th>股票</th><th>现价</th><th>今日涨跌%</th><th>2019排位%</th><th>1万整手买法</th><th>收盘ATR止损 / 灾备线</th><th>操作</th></tr>{bn_rows}</table>
+  <b>🟢 一、80% 核心仓今日【可以买入】（2019~2026排位&lt;10% 且 当日跌≥5%，单笔1万元锁5元佣金）</b>
+  <table><tr><th>股票</th><th>现价</th><th>今日涨跌%</th><th>2019排位%</th><th>1万整手买法</th><th>5天灾备(-12%) / ATR / +6%保本</th><th>操作</th></tr>{bn_rows}</table>
 </div>
 
 <div class="card">
-  <b>🟡 二、今日【&lt;10% 低位候补雷达】（提前帮你算好跌到 -5% 的具体价格、整手股数与止损线）</b>
+  <b>🟡 二、80% 核心【&lt;10% 低位候补雷达】（提前算好 -5% 触发价线、整手股数与止损底线）</b>
   <table><tr><th>股票</th><th>现价</th><th>今日涨跌%</th><th>2019排位%</th><th>跌5%触发价线</th><th>距触发还差</th><th>触发时买1万(止损参考)</th></tr>{wl_rows}</table>
 </div>
 
+<div class="card" style="border-color:#d97706">
+  <b>🟠 二B、20% 稳健卫星平滑仓（10%~50% + 当日跌≥3%，大盘≥MA20 自动解锁 / 破MA20自动锁闭）</b>
+  <table><tr><th>股票</th><th>现价</th><th>今日涨跌%</th><th>2019排位%</th><th>&gt;MA60趋势</th><th>1万整手(灾备/ATR)</th><th>操作</th></tr>{sat_rows}</table>
+</div>
+
 <div class="card">
-  <b>🔔 三、持仓卖出与三层止损提醒（±5%公式实时股数 + 收盘 -2.5×ATR 防洗盘 / -12% 灾备）</b>
-  <table><tr><th>股票</th><th>买入记录</th><th>现价</th><th>扣费净盈亏</th><th>公式应卖股数 & 止损提示</th><th>管理</th></tr>{ss_rows}</table>
+  <b>🔔 三、持仓 A4 保本卖点跟踪（前5天仅守-12%灾备 · +6%卖半推+0.40%保本 · +15%或60天收手）</b>
+  <table><tr><th>股票/角色</th><th>买入记录</th><th>现价 / 有效止损</th><th>扣费净盈亏</th><th>公式应卖股数 & 体系指令</th><th>管理</th></tr>{ss_rows}</table>
 </div>
 
 <div class="card" style="border-color:#3b82f6">
@@ -23036,7 +23461,7 @@ def my_rules_report_html(rep: Dict[str, Any]) -> str:
       亏损全卖% <input id="pSl" type="number" step="0.5" value="5" style="width:55px">
       分批档数 <select id="pTr"><option value="4" selected>4批(每批~2500元防5元佣金)</option><option value="3">3批</option><option value="2">2批</option></select>
       <button onclick="renderLadder()">⚡ 立即计算</button>
-      <button style="background:#475569" onclick="applyBestParams()">切到实证推荐(-5%收盘/+10%分批)</button>
+      <button style="background:#475569" onclick="applyBestParams()">切到实证A4推荐(+15%目标/-12%灾备)</button>
     </div>
   </div>
   <div id="ladderBox" style="margin-top:8px"></div>
@@ -23058,6 +23483,14 @@ def my_rules_report_html(rep: Dict[str, Any]) -> str:
   </div>
   <table><tr><th>基金/ETF</th><th>上限级别</th><th>已投/剩可投</th><th>成本→现价</th><th>盈亏%</th><th>止盈提示</th><th>删</th></tr>{fa_rows}</table>
 </div>
+
+<div class="card">
+  <b>📡 五、大涨潜伏(极低位+布林最窄20%压缩 / 放量长阳) & 高位暴涨暴跌警报雷达（2019~2026统计概率偏移）</b>
+  <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(460px,1fr));gap:10px;margin-top:6px">
+    <table><tr><th>🟢 大涨前兆潜伏/点火</th><th>现价</th><th>2019排位</th><th>触发信号</th></tr>{sr_rows}</table>
+    <table><tr><th>🔴 高位暴涨防暴跌警报</th><th>现价</th><th>2019排位</th><th>20日涨幅 / 换手警戒</th></tr>{ca_rows}</table>
+  </div>
+</div>
 <div class="mu">⚠ {_html.escape(rep.get('disclaimer',''))}</div>
 </div>
 <script>
@@ -23065,7 +23498,9 @@ async function postRule(body) {{
   await fetch('/api/my_rules', {{method:'POST', headers:{{'Content-Type':'application/json'}}, body: JSON.stringify(body)}});
   location.reload();
 }}
-function logBuy(code, name, px, sh) {{ postRule({{action:'add_stock_lot', code, name, buy_price:px, shares:sh}}); }}
+function logBuy(code, name, px, sh, role) {{ postRule({{action:'add_stock_lot', code, name, buy_price:px, shares:sh, role:role||'core'}}); }}
+function markBeHalf(index, px) {{ postRule({{action:'mark_be_half', index, sell_price:px}}); }}
+function saveAcc() {{ postRule({{action:'update_account', capital:Number(document.getElementById('accCap').value||50000), quarter_realized_pnl:Number(document.getElementById('accQpnl').value||0)}}); }}
 function rmLot(index) {{ postRule({{action:'remove_stock_lot', index}}); }}
 function delFund(code) {{ postRule({{action:'delete_fund', code}}); }}
 function saveFund() {{
@@ -23088,8 +23523,8 @@ function fillPlan(code, px, sh) {{
   document.getElementById('ladderBox').scrollIntoView({{behavior:'smooth'}});
 }}
 function applyBestParams() {{
-  document.getElementById('pTp').value = 10;
-  document.getElementById('pSl').value = 5;
+  document.getElementById('pTp').value = 15;
+  document.getElementById('pSl').value = 12;
   renderLadder();
 }}
 function copyTxt(txt, btn) {{
@@ -24154,6 +24589,11 @@ def main():
         mg = rep.get("market_guard") or {}
         if mg.get("price") is not None:
             print(f"【🛡️ 大盘防线】上证 {mg['price']} ({mg['status']}) | 2.5×ATR防线 {mg['trail_stop_level']} (距破位 {mg['dist_to_stop_pct']:+.2f}%) | 建议总仓上限 {mg['vol_target_cap_pct']:.0f}%")
+        print("【📡 大涨潜伏 / 高位暴跌警报雷达】")
+        for s_r in (rep.get("surge_radar") or []):
+            print(f"  🟢 潜伏/点火 {s_r['code']} {s_r['name']} 现价{s_r['price']} 排位{s_r['rank_pct']:.1f}% | {s_r['signal']} {s_r['st_warn']}")
+        for c_a in (rep.get("crash_alerts") or []):
+            print(f"  🔴 暴跌警报 {c_a['code']} {c_a['name']} 现价{c_a['price']} 排位{c_a['rank_pct']:.1f}% | 20日{c_a['ret20_pct']:+.1f}% 换手{c_a['turnover']}% | {c_a['level']}")
         print("=" * 108)
         print("⚠ " + rep["disclaimer"])
         md_txt = format_my_rules_markdown(rep)

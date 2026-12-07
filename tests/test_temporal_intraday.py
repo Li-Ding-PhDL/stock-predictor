@@ -1421,6 +1421,11 @@ def test_my_trading_rules_buy_sell_funds_and_web(tmp_path, monkeypatch):
     monkeypatch.setattr(s, "UPDATED_DATA_ROOT", str(tmp_path))
     rules_file = str(tmp_path / "my_trading_rules.json")
     monkeypatch.setattr(s, "MY_RULES_FILE", rules_file)
+    monkeypatch.setattr(s, "_compute_sh_market_guard", lambda use_live=True: {
+        "index_code": "sh.000001", "index_name": "上证指数", "price": 3620.0, "ma20": 3600.0, "ma60": 3700.0,
+        "trail_stop_level": 3550.0, "dist_to_stop_pct": 1.97, "vol_target_cap_pct": 90.0,
+        "status": "MA20上方正常", "note": "test",
+    })
     monkeypatch.setattr(s.StockDataFetcher, "fetch_realtime_batch", staticmethod(
         lambda codes, include_indices=False: {
             "quotes": {
@@ -1472,3 +1477,58 @@ def test_my_trading_rules_buy_sell_funds_and_web(tmp_path, monkeypatch):
     assert plan["loss_steps"][-1]["pct"] == -5.0 and plan["loss_steps"][-1]["cum_shares"] == 2000
     assert plan["now"]["zone"] == "盈利分批止盈区" and plan["now"]["target_sell_shares"] > 0
     assert s.compute_scaled_exit_plan(buy_price=5.0, total_shares=2000, cur_price=5.005)["now"]["target_sell_shares"] == 0
+
+    # Verify precursor radar (low-rank tight BBW + high-rank 20d surge)
+    cdir = tmp_path / "每只股票一个文件" / "前复权"
+    d60 = pd.date_range("2025-06-01", periods=60, freq="B")
+    # Low flat compressed series at 10.01 after higher historical decline -> rank < 15% AND minimum BBW
+    cl_low = [30.0 - 0.45 * i for i in range(40)] + [10.20 - 0.01 * i for i in range(20)]
+    pd.DataFrame({
+        "日期": list(d60.strftime("%Y-%m-%d")), "代码": "000003", "名称": "潜伏压缩",
+        "收盘价": cl_low, "成交额（元）": [1e7] * 60, "换手率": [1.0] * 60, "退市时间": ["-"] * 60,
+    }).to_csv(cdir / "000003.csv", index=False, encoding="utf-8-sig")
+    # Surging high-rank high-turnover series
+    cl_hi = [10.0] * 40 + [10.0 * (1.03 ** i) for i in range(1, 21)]
+    pd.DataFrame({
+        "日期": list(d60.strftime("%Y-%m-%d")), "代码": "000004", "名称": "高位暴涨",
+        "收盘价": cl_hi, "成交额（元）": [1e7] * 59 + [3e7], "换手率": [1.0] * 59 + [12.0], "退市时间": ["-"] * 60,
+    }).to_csv(cdir / "000004.csv", index=False, encoding="utf-8-sig")
+    monkeypatch.setattr(s.StockDataFetcher, "fetch_realtime_batch", staticmethod(
+        lambda codes, include_indices=False: {"quotes": {}}
+    ))
+    rep_p = s.evaluate_my_trading_rules(codes=["000003", "000004"], use_live=True, include_market_guard=False)
+    assert any(x["code"] == "000003" for x in rep_p["surge_radar"])
+    assert any(x["code"] == "000004" for x in rep_p["crash_alerts"])
+
+    # Verify unified 保本优先·盈利为辅 architecture (20% satellite MA20 gate, mark_be_half, quarter +10% lock)
+    pd.DataFrame({
+        "日期": list(d60.strftime("%Y-%m-%d")), "代码": "000005", "名称": "稳健卫星",
+        "收盘价": [10.0 + 0.2 * i for i in range(60)], "成交额（元）": [1e7] * 60, "换手率": [1.0] * 60, "退市时间": ["-"] * 60,
+    }).to_csv(cdir / "000005.csv", index=False, encoding="utf-8-sig")
+    # Put 000005 into 10%~50% rank with -4% drop today
+    pd.DataFrame({
+        "日期": list(d60.strftime("%Y-%m-%d")), "代码": "000005", "名称": "稳健卫星",
+        "收盘价": [10.0] * 20 + [20.0] * 20 + [12.5] * 20, "成交额（元）": [1e7] * 60, "换手率": [1.0] * 60, "退市时间": ["-"] * 60,
+    }).to_csv(cdir / "000005.csv", index=False, encoding="utf-8-sig")
+    monkeypatch.setattr(s.StockDataFetcher, "fetch_realtime_batch", staticmethod(
+        lambda codes, include_indices=False: {"quotes": {"000005": {"code": "000005", "name": "稳健卫星", "price": 12.0, "pct": -4.0}}}
+    ))
+    # Market above MA20 -> satellite unlocked
+    rep_sat_on = s.evaluate_my_trading_rules(codes=["000005"], use_live=True, include_market_guard=True)
+    assert rep_sat_on["system_status"]["sat_unlocked"] is True
+    assert len(rep_sat_on["sat_lt50"]) == 1 and rep_sat_on["sat_lt50"][0]["unlocked"] is True
+    # Market below MA20 -> satellite locked
+    monkeypatch.setattr(s, "_compute_sh_market_guard", lambda use_live=True: {"price": 3400.0, "ma20": 3600.0, "status": "跌破MA20谨慎"})
+    rep_sat_off = s.evaluate_my_trading_rules(codes=["000005"], use_live=True, include_market_guard=True)
+    assert rep_sat_off["system_status"]["sat_unlocked"] is False
+    assert rep_sat_off["sat_lt50"][0]["unlocked"] is False
+
+    # Test +6% sell half + move stop to +0.40% BE + quarter +10% lock
+    st_be = s.update_my_rules_state({"action": "mark_be_half", "index": 0, "sell_price": 9.54})
+    assert st_be["stock_lots"][0]["be_armed"] is True and st_be["stock_lots"][0]["half_sold"] is True
+    assert st_be["stock_lots"][0]["shares"] == 600  # 1100 -> sold 500 half, left 600
+    assert st_be["stock_lots"][0]["be_stop_price"] == round(9.0 * 1.004, 2)
+    s.update_my_rules_state({"action": "update_account", "capital": 50000.0, "quarter_realized_pnl": 5200.0})
+    rep_q = s.evaluate_my_trading_rules(codes=["000005"], use_live=True, include_market_guard=False)
+    assert rep_q["system_status"]["quarter_locked"] is True
+    assert any(x["code"] == "000004" for x in rep_p["crash_alerts"])
