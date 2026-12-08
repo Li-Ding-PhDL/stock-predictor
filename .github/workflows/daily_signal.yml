@@ -1,10 +1,15 @@
 name: 每日选股与排位一键推送
 
 # 云端定时 + GitHub 网页一键触发（「Actions → 每日选股与排位一键推送 → Run workflow」）：
-# 1) 更新 40 只同花顺自选日线数据；
-# 2) 生成 2020~2026 股价历史排位指针（12 档分档 + <10% 极低位清单 + SVG 指针 HTML）；
+# 1) 更新自选股票与场内 ETF 日线数据；
+# 2) 生成 2019~2026 股价历史排位指针（12 档分档 + <10% 极低位清单 + SVG 指针 HTML）；
 # 3) 运行避雷扫描、估值温度、严选超跌与 21 日横截面强弱，并写入 GitHub Actions 运行摘要页；
-# 4) 如已在仓库 Secrets 配置 PUSH_SPEC（如 serverchan:KEY / pushplus:TOKEN / 群机器人 webhook）或 PUSHPLUS_TOKEN，同步推送到微信/手机。
+# 4) 如已在仓库 Secrets 配置 PUSH_SPEC，同步推送到微信/手机（推荐无限/高配额免费方案突破 Server酱 5条/日限制）：
+#    - qqmail:QQ号:SMTP授权码 （配合微信官方「QQ邮箱提醒」每日无限免费微信弹窗）
+#    - wxpusher:AT_TOKEN@UID （微信服务号直推，免费 ~500-1000条/天）
+#    - pushplus:TOKEN （PushPlus 微信 200条/天）
+#    - ntfy:你的秘密主题名 （开源 ntfy App 零注册 ~250条/天）
+#    - 企业微信/钉钉/飞书群机器人 webhook（用 ; 可同时多路推送）
 # ⚠ 所有测算仅作研究参考，不构成买卖信号或投资建议、盈亏自负。
 
 on:
@@ -65,7 +70,7 @@ jobs:
 
           if [ "$RUN_MODE" = "all" ] || [ "$RUN_MODE" = "price_pos" ]; then
             echo ">>> [1] 运行 2019~2026 股价历史排位指针..."
-            python stock_predictor.py --price-pos --global-scope mine --price-start "$PRICE_START" --price-md price_pos_summary.md $PUSH_ARGS || true
+            python stock_predictor.py --price-pos --global-scope mine --price-start "$PRICE_START" --price-md price_pos_summary.md ${PUSH:+--push "$PUSH"} || true
             if [ -f price_pos_summary.md ]; then
               cat price_pos_summary.md >> "$GITHUB_STEP_SUMMARY"
               echo "" >> "$GITHUB_STEP_SUMMARY"
@@ -75,7 +80,7 @@ jobs:
           if [ "$RUN_MODE" = "all" ] || [ "$RUN_MODE" = "price_freq" ]; then
             echo ">>> [1b] 基于已预计算6年基线增量重算今日现价范围（6年股价频率表）..."
             mkdir -p reports
-            python stock_predictor.py --price-freq --global-scope mine --freq-md reports/6年股价频率表_最新.md $PUSH_ARGS || true
+            python stock_predictor.py --price-freq --global-scope mine --freq-md reports/6年股价频率表_最新.md ${PUSH:+--push "$PUSH"} || true
             if [ -f reports/6年股价频率表_最新.md ]; then
               cat reports/6年股价频率表_最新.md >> "$GITHUB_STEP_SUMMARY"
               echo "" >> "$GITHUB_STEP_SUMMARY"
@@ -85,7 +90,7 @@ jobs:
           if [ "$RUN_MODE" = "all" ] || [ "$RUN_MODE" = "price_pos" ]; then
             echo ">>> [1c] 扫描个人买卖规则（2019排位<10%+当日跌>=5%可买入清单、1万整手、基金+5%/+10%止盈）..."
             mkdir -p reports
-            python stock_predictor.py --my-rules --global-scope mine --price-start "$PRICE_START" --rules-md reports/每日可买清单_最新.md --rules-html 每日可买清单.html $PUSH_ARGS || true
+            python stock_predictor.py --my-rules --global-scope mine --price-start "$PRICE_START" --rules-md reports/每日可买清单_最新.md --rules-html 每日可买清单.html ${PUSH:+--push "$PUSH"} || true
             if [ -f reports/每日可买清单_最新.md ]; then
               cat reports/每日可买清单_最新.md >> "$GITHUB_STEP_SUMMARY"
               echo "" >> "$GITHUB_STEP_SUMMARY"

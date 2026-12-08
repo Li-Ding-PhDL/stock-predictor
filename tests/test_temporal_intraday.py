@@ -976,11 +976,12 @@ def test_exchange_routing_watchlist_and_batch_scan(monkeypatch):
     assert s.StockDataFetcher._exchange_market("002594") == ("0", "sz")
     assert s.StockDataFetcher._exchange_market("830001") == ("0", "bj")
 
-    # 补齐同花顺4张自选图里的40只个股 + 新增603466 + 2只场内ETF
-    for code in ("002531", "002086", "000980", "688037", "600715", "300324", "002594", "300750", "000678", "603466"):
+    # 补齐同花顺自选股(41只原池 + 002642/603169 + 20只2019~2026排位<10%低位股 = 63只个股 + 5只场内ETF)
+    for code in ("002531", "002086", "000980", "688037", "600715", "300324", "002594", "300750", "000678", "603466", "002642", "603169", "601238", "300070", "600009"):
         assert code in s.USER_WATCHLIST_CODES
-    assert len(s.USER_WATCHLIST_CODES) == 41 and len(set(s.USER_WATCHLIST_CODES)) == 41
-    assert s.USER_ETF_CODES == ["588940", "159155"]
+    assert len(s.USER_WATCHLIST_CODES) == 63 and len(set(s.USER_WATCHLIST_CODES)) == 63
+    assert s.USER_ETF_CODES == ["588940", "159155", "158061", "159388", "520980"]
+    assert s.StockDataFetcher._is_etf_code("158061") and s.StockDataFetcher._is_etf_code("520980")
 
     def _tx_line(var_prefix, name, code, price, pct):
         p = [""] * 55
@@ -1551,3 +1552,74 @@ def test_my_trading_rules_buy_sell_funds_and_web(tmp_path, monkeypatch):
     rep_unhalt = s.evaluate_my_trading_rules(codes=["000005"], use_live=True, include_market_guard=False)
     assert rep_unhalt["system_status"]["dd_halted"] is False
     assert any(x["code"] == "000004" for x in rep_p["crash_alerts"])
+
+
+def test_push_message_multichannel_and_short_history(monkeypatch):
+    import requests
+    import smtplib
+
+    calls = []
+
+    class _FakeResp:
+        def __init__(self, code=200, text="ok"):
+            self.status_code = code
+            self.text = text
+
+    def _fake_post(url, json=None, data=None, headers=None, timeout=None):
+        calls.append({"url": url, "json": json, "data": data, "headers": headers})
+        return _FakeResp()
+
+    smtp_calls = []
+
+    class _FakeSMTP:
+        def __init__(self, host, port, context=None, timeout=None):
+            self.host, self.port = host, port
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def login(self, user, pwd):
+            smtp_calls.append(("login", user, pwd))
+
+        def sendmail(self, sender, to_addrs, msg):
+            smtp_calls.append(("send", sender, to_addrs))
+
+    monkeypatch.setattr(requests, "post", _fake_post)
+    monkeypatch.setattr(smtplib, "SMTP_SSL", _FakeSMTP)
+
+    res = s._push_message(
+        "wxpusher:AT_123@UID_A,UID_B;ntfy:stock_test_topic;bark:BARK_KEY;"
+        "https://open.feishu.cn/open-apis/bot/v2/hook/abc;"
+        "https://oapi.dingtalk.com/robot/send?access_token=xyz;"
+        "qqmail:123456:authcode",
+        "测试标题",
+        "测试正文",
+    )
+    assert "wxpusher: 200" in res
+    assert "ntfy: 200" in res
+    assert "bark: 200" in res
+    assert "feishu: 200" in res
+    assert "dingtalk: 200" in res
+    assert "smtp(smtp.qq.com): OK -> 123456@qq.com" in res
+    assert calls[0]["json"]["uids"] == ["UID_A", "UID_B"]
+    assert "utf-8" in calls[1]["headers"]["Title"].lower()
+    assert calls[3]["json"]["msg_type"] == "text"
+    assert calls[4]["json"]["msgtype"] == "markdown"
+    assert calls[4]["json"]["markdown"]["title"] == "测试标题"
+    assert smtp_calls == [("login", "123456@qq.com", "authcode"), ("send", "123456@qq.com", ["123456@qq.com"])]
+
+    # Verify short-history (<6 years) warning in price percentile markdown
+    d100 = pd.bdate_range("2026-06-01", periods=60)
+    df_short = pd.DataFrame({"date": d100, "close": [0.70 + 0.001 * i for i in range(60)]})
+    it = s._compute_single_price_percentile(df_short, code="158061", name="创业板算力ETF", start="20190101")
+    assert "不足6年" in it["short_history_note"]
+    md_out = s.format_price_pos_markdown({
+        "summary": {"as_of": "2026-08-21", "start": "2019-01-01", "n_scored": 1, "live_count": 0,
+                    "median_rank_pct": it["rank_pct"], "lt10_count": 0, "low_zone_count": 0, "high_zone_count": 0, "buckets": []},
+        "rows": [it],
+        "disclaimer": "test",
+    })
+    assert "数据不足6年" in md_out and "158061 创业板算力ETF" in md_out

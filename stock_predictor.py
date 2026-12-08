@@ -387,10 +387,11 @@ class StockDataFetcher:
         return c.startswith(("4", "8", "9"))
 
     @staticmethod
+    @staticmethod
     def _is_etf_code(code: str) -> bool:
-        """场内 ETF 代码判断：沪市 51/56/588 开头、深市 159 开头（科创50ETF/电池ETF等）。"""
+        """场内 ETF 代码判断：沪市 51/520/56/588/589 开头、深市 158/159 开头（含港股通科技ETF、算力ETF等）。"""
         c = str(code).strip()
-        return c.startswith(("51", "56", "588", "159"))
+        return c.startswith(("51", "520", "56", "588", "589", "158", "159"))
 
     @staticmethod
     def _is_akshare_rate_limit_error(e: Exception) -> bool:
@@ -616,8 +617,27 @@ class StockDataFetcher:
     @staticmethod
     def _fetch_akshare(code, start_date, end_date, adjust):
         if StockDataFetcher._is_etf_code(code):
-            df = ak.fund_etf_hist_em(symbol=code, period="daily",
-                                     start_date=start_date, end_date=end_date, adjust=adjust)
+            try:
+                df = ak.fund_etf_hist_em(symbol=code, period="daily",
+                                         start_date=start_date, end_date=end_date, adjust=adjust)
+            except Exception:
+                df = None
+            if df is None or len(df) == 0:
+                sina_sym = f"sh{code}" if str(code).startswith(("5", "6")) else f"sz{code}"
+                df = ak.fund_etf_hist_sina(symbol=sina_sym)
+                if df is not None and len(df) > 0:
+                    df = df.copy()
+                    df["date"] = pd.to_datetime(df["date"])
+                    s_dt = pd.to_datetime(start_date, errors="coerce")
+                    e_dt = pd.to_datetime(end_date, errors="coerce")
+                    if pd.notna(s_dt):
+                        df = df[df["date"] >= s_dt]
+                    if pd.notna(e_dt):
+                        df = df[df["date"] <= e_dt]
+                    df = df.sort_values("date").reset_index(drop=True)
+                    if "pct_change" not in df.columns and "close" in df.columns:
+                        df["pct_change"] = pd.to_numeric(df["close"], errors="coerce").pct_change() * 100.0
+                    return df
         else:
             df = ak.stock_zh_a_hist(symbol=code, period="daily",
                                     start_date=start_date, end_date=end_date, adjust=adjust)
@@ -19109,10 +19129,14 @@ USER_WATCHLIST_CODES: List[str] = [
     "002743", "002045", "600833", "002086", "000980", "688037", "600715", "002218",
     "002418", "002437", "002909", "000560", "000981", "601218", "002520", "002593",
     "601212", "000802", "300324", "600103", "002594", "002088", "300750", "000678",
-    "603466",
+    "603466", "002642", "603169",
+    # 2026-12 新增：20只 2019~2026 历史排位严格 <10% 且流动充足/非ST/可拆半仓股（共63只个股）
+    "601238", "300070", "603567", "300294", "600217", "300482", "300463", "002572",
+    "600332", "600138", "601366", "603589", "002180", "603866", "600655", "600663",
+    "600597", "600048", "001979", "600009",
 ]
-# 用户同花顺自选里的场内 ETF（仅实时看板/微结构监控使用，不混入纯个股基本面打分池）
-USER_ETF_CODES: List[str] = ["588940", "159155"]
+# 用户同花顺自选里的场内 ETF（仅实时看板/微结构监控使用，不混入纯个股基本面打分池；注意全部5只ETF均不足6年）
+USER_ETF_CODES: List[str] = ["588940", "159155", "158061", "159388", "520980"]
 
 # ⚖️ 合规与法律须知（软件内展示；非法律意见，条文以官方最新文本为准）
 LEGAL_COMPLIANCE_NOTICE = (
@@ -19141,7 +19165,13 @@ STOCK_NAME_OVERRIDES: Dict[str, str] = {
     "002743": "ST富煌",     # 原『富煌钢构』，已被 ST
     "588940": "科创50ETF",
     "159155": "电池ETF大成",
+    "158061": "创业板算力ETF",
+    "159388": "创业板人工智能ETF",
+    "520980": "港股通科技ETF",
     "603466": "风语筑",
+    "002642": "荣联科技",
+    "603169": "兰石重装",
+    "002180": "奔图科技",
 }
 
 # 模型 X 只用这些"尺度无关、当天及以前可得"的特征(绝对股价不入 X：跨股票不可比且强自相关)
@@ -20681,35 +20711,166 @@ def dip_recent_review(codes: Optional[List[str]] = None, presets: Optional[List[
             "disclaimer": "近期信号的实际涨跌回看，研究用途、非投资建议、盈亏自负；数据取决于本地更新到的最新交易日。"}
 
 
-def _push_message(spec: str, title: str, text: str) -> str:
-    """把一段文本推到手机(用户自备的免费推送服务)。spec 形如:
-      'pushplus:TOKEN'  → 微信(pushplus.plus)  ; 'serverchan:SENDKEY' → 微信(方糖 sct.ftqq.com)
-      'https://...'     → 通用/企业微信群机器人 webhook(POST markdown)。
-    只 POST 到用户显式给的地址，绝不内置任何 token。失败返回原因字符串。"""
+def _push_single(spec: str, title: str, text: str) -> str:
+    """单通道推送实现：支持突破 Server酱 5条/日限制的多种高配额/无限免费推送方式。"""
+    spec = str(spec or "").strip()
+    if not spec:
+        return "空推送目标"
+    # 1) 邮件 / QQ邮箱（绑定微信官号「QQ邮箱提醒」即可微信内无限免费实时弹窗）
+    if spec.startswith("qqmail:") or spec.startswith("smtp://"):
+        try:
+            import smtplib, ssl
+            from email.mime.text import MIMEText
+            from email.header import Header
+            from urllib.parse import urlparse, parse_qs, unquote
+            if spec.startswith("qqmail:"):
+                rest = spec.split(":", 1)[1].strip()
+                if "@" in rest.split(":", 1)[0]:
+                    parts = rest.split(":", 1)
+                    sender = parts[0].strip()
+                    tail = parts[1].strip() if len(parts) > 1 else ""
+                    if "@" in tail:
+                        passwd, to_raw = tail.rsplit("@", 1)
+                        to_addrs = [x.strip() for x in to_raw.split(",") if x.strip()]
+                    else:
+                        passwd, to_addrs = tail, [sender]
+                else:
+                    parts = rest.split(":", 1)
+                    qq_num = parts[0].strip()
+                    sender = f"{qq_num}@qq.com"
+                    tail = parts[1].strip() if len(parts) > 1 else ""
+                    if "@" in tail:
+                        passwd, to_raw = tail.rsplit("@", 1)
+                        to_addrs = [x.strip() for x in to_raw.split(",") if x.strip()]
+                    else:
+                        passwd, to_addrs = tail, [sender]
+                host, port = "smtp.qq.com", 465
+            else:
+                u = urlparse(spec)
+                sender = unquote(u.username or "")
+                passwd = unquote(u.password or "")
+                host = u.hostname or "smtp.qq.com"
+                port = int(u.port or 465)
+                qs = parse_qs(u.query or "")
+                to_raw = ",".join(qs.get("to") or []) or sender
+                to_addrs = [x.strip() for x in to_raw.split(",") if x.strip()]
+            if not (sender and passwd and to_addrs):
+                return "smtp配置不完整(需发件人、SMTP授权码、收件人)"
+            msg = MIMEText(text, "plain", "utf-8")
+            msg["From"] = sender
+            msg["To"] = ", ".join(to_addrs)
+            msg["Subject"] = Header(title, "utf-8")
+            ctx = ssl.create_default_context()
+            if port == 465:
+                with smtplib.SMTP_SSL(host, port, context=ctx, timeout=20) as srv:
+                    srv.login(sender, passwd)
+                    srv.sendmail(sender, to_addrs, msg.as_string())
+            else:
+                with smtplib.SMTP(host, port, timeout=20) as srv:
+                    srv.ehlo()
+                    srv.starttls(context=ctx)
+                    srv.login(sender, passwd)
+                    srv.sendmail(sender, to_addrs, msg.as_string())
+            return f"smtp({host}): OK -> {','.join(to_addrs)}"
+        except Exception as e:
+            return f"smtp失败: {str(e)[:100]}"
+
     try:
         import requests as _rq
     except Exception:
         return "未安装 requests，无法推送"
+
     try:
         if spec.startswith("pushplus:"):
-            tok = spec.split(":", 1)[1]
-            r = _rq.post("https://www.pushplus.plus/send", json={
-                "token": tok, "title": title, "content": text.replace("\n", "<br>"), "template": "html"}, timeout=15)
+            raw = spec.split(":", 1)[1].strip()
+            tok, topic = (raw.split("@", 1) + [""])[:2]
+            payload = {"token": tok.strip(), "title": title, "content": text.replace("\n", "<br>"), "template": "html"}
+            if topic.strip():
+                payload["topic"] = topic.strip()
+            r = _rq.post("https://www.pushplus.plus/send", json=payload, timeout=15)
             return f"pushplus: {r.status_code} {r.text[:80]}"
+
+        if spec.startswith("wxpusher:"):
+            # wxpusher:AT_TOKEN@UID_1,UID_2 或 wxpusher:AT_TOKEN:UID_1
+            raw = spec.split(":", 1)[1].strip()
+            sep = "@" if "@" in raw else ":"
+            if sep not in raw:
+                return "wxpusher格式应为 wxpusher:AT_TOKEN@UID"
+            app_tok, uid_str = raw.split(sep, 1)
+            uids = [u.strip() for u in uid_str.split(",") if u.strip()]
+            r = _rq.post("https://wxpusher.zjiecode.com/api/send/message", json={
+                "appToken": app_tok.strip(),
+                "summary": title[:95],
+                "content": f"### {title}\n\n{text}",
+                "contentType": 3,
+                "uids": uids,
+            }, timeout=15)
+            return f"wxpusher: {r.status_code} {r.text[:80]}"
+
+        if spec.startswith("ntfy:"):
+            from email.header import Header
+            raw = spec.split(":", 1)[1].strip()
+            url = raw if raw.startswith(("http://", "https://")) else f"https://ntfy.sh/{raw.lstrip('/')}"
+            hdrs = {
+                "Title": Header(title[:120], "utf-8").encode(),
+                "Markdown": "yes",
+                "Tags": "chart_with_upwards_trend",
+            }
+            r = _rq.post(url, data=text[:4000].encode("utf-8"), headers=hdrs, timeout=15)
+            return f"ntfy: {r.status_code}"
+
+        if spec.startswith("bark:"):
+            raw = spec.split(":", 1)[1].strip()
+            url = raw if raw.startswith(("http://", "https://")) else f"https://api.day.app/{raw.lstrip('/')}"
+            r = _rq.post(url, json={
+                "title": title[:120],
+                "body": text[:1800],
+                "group": "StockMonitor",
+            }, timeout=15)
+            return f"bark: {r.status_code}"
+
         if spec.startswith("serverchan:"):
-            key = spec.split(":", 1)[1]
+            key = spec.split(":", 1)[1].strip()
             r = _rq.post(f"https://sctapi.ftqq.com/{key}.send", data={"title": title, "desp": text}, timeout=15)
             return f"serverchan: {r.status_code}"
+
         if spec.startswith("http"):
-            # 企业微信/钉钉群机器人等：发 markdown；失败再试纯文本
-            try:
-                r = _rq.post(spec, json={"msgtype": "markdown", "markdown": {"content": f"## {title}\n{text}"}}, timeout=15)
-            except Exception:
+            low_u = spec.lower()
+            if "open.feishu.cn" in low_u or "larksuite.com" in low_u:
+                payload = {"msg_type": "text", "content": {"text": f"{title}\n\n{text[:3500]}"}}
+                r = _rq.post(spec, json=payload, timeout=15)
+                return f"feishu: {r.status_code} {r.text[:60]}"
+            if "oapi.dingtalk.com" in low_u:
+                payload = {"msgtype": "markdown", "markdown": {"title": title[:80], "text": f"## {title}\n{text[:15000]}"}}
+                r = _rq.post(spec, json=payload, timeout=15)
+                return f"dingtalk: {r.status_code} {r.text[:60]}"
+            r = _rq.post(spec, json={"msgtype": "markdown", "markdown": {"content": f"## {title}\n{text[:3800]}"}}, timeout=15)
+            if r.status_code >= 400:
                 r = _rq.post(spec, json={"title": title, "content": text}, timeout=15)
             return f"webhook: {r.status_code}"
+
         return f"未知推送方式: {spec[:20]}"
     except Exception as e:
         return f"推送失败: {str(e)[:100]}"
+
+
+def _push_message(spec: str, title: str, text: str) -> str:
+    """把一段文本推到手机/微信(用户自备的免费推送服务)，支持 `;` 分隔多通道同时发送。
+    支持：
+      - 'qqmail:QQ号:SMTP授权码' / 'smtp://user:pass@host:port?to=recv' （微信「QQ邮箱提醒」每日无限免费）
+      - 'wxpusher:AT_TOKEN@UID' （WxPusher 微信服务号 ~500-1000条/天）
+      - 'pushplus:TOKEN' （PushPlus 微信 200条/天）
+      - 'ntfy:TOPIC' （开源手机App零注册 ~250条/天）
+      - 'bark:KEY' （iOS 原生无限弹窗）
+      - 'https://qyapi.weixin.qq.com/...' / 钉钉 / 飞书群机器人（企业微信可通过微信插件直接在微信收到）
+      - 'serverchan:SENDKEY' （方糖免费限 5条/天）。
+    只发送到用户显式给的地址，绝不内置任何 token。"""
+    targets = [t.strip() for t in str(spec or "").replace("\n", ";").split(";") if t.strip()]
+    if not targets:
+        return "空推送目标"
+    if len(targets) == 1:
+        return _push_single(targets[0], title, text)
+    return " | ".join(f"[{i+1}/{len(targets)}]{_push_single(t, title, text)}" for i, t in enumerate(targets))
 
 
 _NEWS_RISK_WORDS = ["立案", "退市", "终止上市", "财务造假", "资不抵债", "债务违约", "爆雷", "违约",
@@ -21153,6 +21314,12 @@ def _compute_single_price_percentile(df: pd.DataFrame, code: str, name: str = ""
 
     bucket = _price_pos_bucket(rank_pct)
     nm = STOCK_NAME_OVERRIDES.get(str(code), name or str(code))
+    first_hist_date = str(hist_dates.iloc[0].date())
+    short_note = ""
+    if n_days < 1200:
+        short_note = f"不足6年(起{first_hist_date},{n_days}日)"
+    elif str(start or "")[:4] == "2019" and first_hist_date > "2019-06-30":
+        short_note = f"足6年/缺2019早段(起{first_hist_date})"
     return {
         "code": str(code),
         "name": nm,
@@ -21161,6 +21328,8 @@ def _compute_single_price_percentile(df: pd.DataFrame, code: str, name: str = ""
         "is_live": is_live,
         "price_source": "盘中实时" if is_live else "最新收盘",
         "price_time": price_time,
+        "first_hist_date": first_hist_date,
+        "short_history_note": short_note,
         "last_hist_date": last_hist_date,
         "n_days": n_days,
         "rank_day": rank_day,
@@ -21438,6 +21607,12 @@ def format_price_pos_markdown(rep: Dict[str, Any]) -> str:
             f"| #{idx} | {r['code']} {r['name']} | {r['current_price']} | **{r['rank_pct']:.1f}%** | "
             f"{r.get('bucket', '')} | {r['rank_day']}/{r['n_days']} | {r['range_pct']:.1f}% | {r['min_price']}~{r['max_price']} |"
         )
+
+    short_rows = [r for r in rows if r.get("short_history_note")]
+    if short_rows:
+        lines.extend(["", "### ⏳ 数据不足6年 / 晚于2019年上市标的说明"])
+        for r in short_rows:
+            lines.append(f"- `{r['code']} {r['name']}`：{r['short_history_note']}（有效样本 `{r['n_days']}` 交易日，截至 `{r.get('last_hist_date', '-')}`）")
 
     lines.extend(["", f"> ⚠ {rep.get('disclaimer', '')}"])
     return "\n".join(lines)
@@ -21748,10 +21923,16 @@ def format_price_freq_markdown(rep: Dict[str, Any]) -> str:
     ]
     for r in rows:
         tag = " ★中枢" if r.get("in_peak_bin") else ""
+        fd_tag = f" *(不足6年·起{r['first_date']})*" if int(r.get("n_days", 0)) < 1200 else ""
         lines.append(
-            f"| {r['code']} | {r['name']} | {r['n_days']} | {r['range_6y']} | {r['current_price_str']} | "
+            f"| {r['code']} | {r['name']}{fd_tag} | {r['n_days']} | {r['range_6y']} | {r['current_price_str']} | "
             f"{r['mode_str']} | {r['peak_bin_str']} | {r['cur_bin_str']}{tag} |"
         )
+    short_f = [r for r in rows if int(r.get("n_days", 0)) < 1200]
+    if short_f:
+        lines.extend(["", "### ⏳ 样本不足6年(1200交易日)的标的（按各自上市以来统计）"])
+        for r in short_f:
+            lines.append(f"- `{r['code']} {r['name']}`：仅 `{r['n_days']}` 个交易日（起始日 `{r.get('first_date', '-')}`）")
     lines.extend(["", f"> ⚠ {rep.get('disclaimer', '')}"])
     return "\n".join(lines)
 
@@ -24770,8 +24951,10 @@ def _build_arg_parser() -> argparse.ArgumentParser:
                    help="每日信号：扫今日买点 + 附公司/交易风险 → 生成手机友好 HTML，可选推送到手机")
     p.add_argument("--dip-html", type=str, default="", help="每日信号 HTML 输出路径(配 --dip-daily)")
     p.add_argument("--push", type=str, default="",
-                   help="推送到手机(自备免费服务)：'serverchan:SENDKEY' / 'https://群机器人webhook' / 'pushplus:TOKEN'。"
-                        "给多个人用 ; 分隔，如 'serverchan:你的KEY;serverchan:朋友的KEY'")
+                   help="推送到手机/微信(免费服务，用 ; 分隔可同时多路推送)："
+                        "'qqmail:QQ号:SMTP授权码'(微信QQ邮箱提醒无限免费) / 'wxpusher:AT@UID'(~500条/天) / "
+                        "'pushplus:TOKEN'(200条/天) / 'ntfy:TOPIC'(~250条/天) / 'bark:KEY'(iOS无限) / "
+                        "'https://企业微信/钉钉/飞书webhook' / 'serverchan:SENDKEY'(仅5条/天)")
     p.add_argument("--dip-news", action="store_true",
                    help="每日信号里附『近期新闻风险词』(立案/退市/减持/商誉…；联网尽力抓,失败自动跳过)")
     p.add_argument("--dip-multi", action="store_true",
