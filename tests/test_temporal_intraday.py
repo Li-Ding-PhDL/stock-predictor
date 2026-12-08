@@ -1468,8 +1468,22 @@ def test_my_trading_rules_buy_sell_funds_and_web(tmp_path, monkeypatch):
             rhtml = resp.read().decode("utf-8")
             assert "我的每日可买清单与基金止盈提醒" in rhtml and "极低暴跌股" in rhtml
             assert "前端分批公式算单板" in rhtml
+            assert "策略一问一答" in rhtml
+        with urllib.request.urlopen(base + "/api/strategy_qa?code=000001&price=9.40&return_pct=-13", timeout=10) as resp:
+            qres = json.loads(resp.read().decode("utf-8"))
+            assert qres["ok"] is True and qres["six_year"]["n_days"] >= 5
+            assert "全清止损" in qres["verdict"]
     finally:
         srv.stop()
+
+    # Verify natural-language Strategy Q&A (6-year range/prob first -> buy/sell/Kelly decision)
+    qa_wait = s.answer_strategy_question("000001 股价9.40 亏损4% 持有3天 要不要卖", use_live=False, include_market_guard=False)
+    assert qa_wait["ok"] is True and qa_wait["six_year"]["range_6y"] == "9.40~20.00" or float(qa_wait["six_year"]["p_min"]) == 10.0
+    assert "前 5 天等待期" in qa_wait["verdict"]
+    qa_be = s.answer_strategy_question("000001 股价10.20 盈利7.5% 要不要卖", use_live=False, include_market_guard=False)
+    assert qa_be["ok"] is True and "先卖一半" in qa_be["verdict"]
+    qa_buy = s.answer_strategy_question("000001 现价9.40 当日跌6% 能不能买", use_live=False, include_market_guard=False)
+    assert qa_buy["ok"] is True and "可以买入" in qa_buy["verdict"] and "kelly" in qa_buy["six_year"]
 
     # Verify scaled ±5% exit formula helper
     plan = s.compute_scaled_exit_plan(buy_price=5.0, total_shares=2000, cur_price=5.15, tp_full_pct=5.0, sl_full_pct=5.0, tranches=4)

@@ -8850,6 +8850,7 @@ def _render_mobile_app_html(token_qs: str = "") -> str:
     </div>
     <div style="margin-top:8px;padding:7px 10px;background:#0b1220;border:1px solid #1e3a8a;border-radius:8px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;font-size:12px">
       <span>🛡️ <b>保本优先·盈利为辅体系</b>：<span style="color:#93c5fd">80%核心(&lt;10%跌≥5%)</span> + <span style="color:#fbbf24">20%卫星(10~50%跌≥3%,大盘MA20开关)</span> ｜ 前5天仅守-12% · +6%卖半推+0.4%保本 · 季达+10%收手</span>
+      <a href="/my_rules{token_qs}#qaBox" style="background:#7c3aed;color:#fff;padding:4px 10px;border-radius:6px;text-decoration:none;font-weight:700">💬策略问答↗</a>
       <a href="/my_rules{token_qs}" style="background:#059669;color:#fff;padding:4px 10px;border-radius:6px;text-decoration:none;font-weight:700">打开总控台↗</a>
     </div>
     <div id="chips" class="chips" style="margin-top:8px"></div>
@@ -9719,6 +9720,26 @@ class MobileWebServer:
                     else:
                         self._send(200, "application/json; charset=utf-8",
                                    json.dumps(rep, ensure_ascii=False).encode("utf-8"))
+                elif parsed.path == "/api/strategy_qa":
+                    q_txt = (qs.get("q") or qs.get("question") or [""])[0]
+                    c_arg = (qs.get("code") or [""])[0].strip() or None
+                    def _flt(k):
+                        v = (qs.get(k) or [""])[0].strip()
+                        return float(v) if v else None
+                    def _int(k):
+                        v = (qs.get(k) or [""])[0].strip()
+                        return int(v) if v else None
+                    qa_res = answer_strategy_question(
+                        question=q_txt, code=c_arg, price=_flt("price"),
+                        return_pct=_flt("return_pct"), buy_price=_flt("buy_price"),
+                        days_held=_int("days_held"), day_pct=_flt("day_pct"),
+                        shares=_int("shares"),
+                        be_armed=((qs.get("be_armed") or [""])[0].strip() == "1") if qs.get("be_armed") else None,
+                        intent=(qs.get("intent") or [""])[0].strip() or None,
+                        use_live=True,
+                    )
+                    self._send(200, "application/json; charset=utf-8",
+                               json.dumps(qa_res, ensure_ascii=False).encode("utf-8"))
                 elif parsed.path in ("/api/orderbook_eval", "/orderbook_eval"):
                     raw_code = (qs.get("code") or [""])[0].strip()
                     try:
@@ -9776,6 +9797,26 @@ class MobileWebServer:
                         st_upd = update_my_rules_state(payload)
                         self._send(200, "application/json; charset=utf-8",
                                    json.dumps({"ok": True, "state": st_upd}, ensure_ascii=False).encode("utf-8"))
+                    elif parsed.path == "/api/strategy_qa":
+                        def _pf(v):
+                            return float(v) if v not in (None, "", "null") else None
+                        def _pi(v):
+                            return int(v) if v not in (None, "", "null") else None
+                        qa_res = answer_strategy_question(
+                            question=str(payload.get("question") or ""),
+                            code=str(payload.get("code") or "").strip() or None,
+                            price=_pf(payload.get("price")),
+                            return_pct=_pf(payload.get("return_pct")),
+                            buy_price=_pf(payload.get("buy_price")),
+                            days_held=_pi(payload.get("days_held")),
+                            day_pct=_pf(payload.get("day_pct")),
+                            shares=_pi(payload.get("shares")),
+                            be_armed=bool(payload["be_armed"]) if "be_armed" in payload else None,
+                            intent=str(payload.get("intent") or "").strip() or None,
+                            use_live=bool(payload.get("use_live", True)),
+                        )
+                        self._send(200, "application/json; charset=utf-8",
+                                   json.dumps(qa_res, ensure_ascii=False).encode("utf-8"))
                     elif parsed.path == "/api/daily_analyze":
                         code = str(payload.get("code") or parent.service.active_code).strip()
                         if payload.get("sync"):
@@ -15273,6 +15314,24 @@ if HAS_PYSIDE6:
             top.addWidget(btn_web)
             lay.addLayout(top)
 
+            qa_row = QHBoxLayout()
+            self.mr_qa_in = QLineEdit()
+            self.mr_qa_in.setPlaceholderText("💬 策略一问一答（如：002531 股价5.09 亏损6% 持有4天 要不要卖？ 或 北京文化 3.36 能不能买？）")
+            self.mr_qa_in.returnPressed.connect(self._ask_my_rules_qa)
+            qa_row.addWidget(self.mr_qa_in, stretch=1)
+            btn_qa = QPushButton("🤖 先算6年区间概率再问答")
+            btn_qa.setStyleSheet("font-weight:bold;padding:5px 10px;background:#7c3aed;color:white;")
+            btn_qa.clicked.connect(self._ask_my_rules_qa)
+            qa_row.addWidget(btn_qa)
+            lay.addLayout(qa_row)
+
+            self.mr_qa_out = QPlainTextEdit()
+            self.mr_qa_out.setReadOnly(True)
+            self.mr_qa_out.setMaximumHeight(165)
+            self.mr_qa_out.setPlaceholderText("输入『股票代码/名称 + 股价 + 盈利或亏损%/持有天数』后点击右侧按钮，将先计算近6年股价区间与10档概率分布，再结合保本与凯利策略给出买/卖建议。")
+            self.mr_qa_out.setStyleSheet("background:#020617;color:#e2e8f0;font-family:Consolas,'Microsoft YaHei';font-size:12px;")
+            lay.addWidget(self.mr_qa_out)
+
             sub_tabs = QTabWidget()
             self.mr_tables: Dict[str, QTableWidget] = {}
             for key, title in [
@@ -15291,6 +15350,17 @@ if HAS_PYSIDE6:
             lay.addWidget(sub_tabs, stretch=1)
             QTimer.singleShot(600, lambda: self._refresh_my_rules_tab(use_live=False))
             return panel
+
+        def _ask_my_rules_qa(self):
+            q_txt = self.mr_qa_in.text().strip()
+            if not q_txt:
+                self.mr_qa_out.setPlainText("请输入问题，例如：002531 股价5.09 亏损6% 持有3天 要不要卖")
+                return
+            try:
+                res = answer_strategy_question(question=q_txt, use_live=True)
+                self.mr_qa_out.setPlainText(res.get("answer_text") or res.get("verdict") or "")
+            except Exception as exc:
+                self.mr_qa_out.setPlainText(f"问答分析失败: {exc}")
 
         def _fill_mr_table(self, key: str, headers: List[str], rows_data: List[List[str]]) -> None:
             tbl = self.mr_tables.get(key)
@@ -23489,6 +23559,26 @@ def my_rules_report_html(rep: Dict[str, Any]) -> str:
   </div>
 </div>
 
+<div class="card" id="qaBox" style="border-color:#7c3aed">
+  <div class="row">
+    <b>💬 策略一问一答（先算近6年股价区间与概率 → 1/4凯利仓位 → 跟着保本策略裁决买或卖）</b>
+    <div style="display:flex;gap:5px;flex-wrap:wrap">
+      <button style="background:#334155" onclick="fillQa('002531 股价5.09 亏损6% 持有3天 要不要卖')">例1: 5天内亏6%</button>
+      <button style="background:#334155" onclick="fillQa('000802 股价3.60 盈利7.2% 持有8天 要不要卖')">例2: 盈7%卖半保本</button>
+      <button style="background:#334155" onclick="fillQa('000802 现价3.36 当日跌8% 能不能买')">例3: 极低暴跌买点</button>
+    </div>
+  </div>
+  <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:8px">
+    <input id="qaText" placeholder="直接提问：如 002531 股价5.09 亏损4% 持有6天 要不要卖 / 北京文化 3.36 能不能买" style="flex:1;min-width:280px">
+    代码 <input id="qaCode" placeholder="选填" style="width:68px">
+    股价 <input id="qaPx" type="number" step="0.01" placeholder="现价" style="width:68px">
+    盈亏% <input id="qaRet" type="number" step="0.1" placeholder="如-6/8" style="width:66px">
+    持有天 <input id="qaDays" type="number" placeholder="天数" style="width:56px">
+    <button onclick="askStrategy()" style="background:#7c3aed;font-weight:700">🤖 立即问答</button>
+  </div>
+  <div id="qaOut" style="margin-top:8px;padding:8px 10px;background:#0b1220;border-radius:8px;display:none"></div>
+</div>
+
 <div class="card" style="border-color:#059669">
   <b>🟢 一、80% 核心仓今日【可以买入】（2019~2026排位&lt;10% 且 当日跌≥5%，单笔1万元锁5元佣金）</b>
   <table><tr><th>股票</th><th>现价</th><th>今日涨跌%</th><th>2019排位%</th><th>1万整手买法</th><th>5天灾备(-12%) / ATR / +6%保本</th><th>操作</th></tr>{bn_rows}</table>
@@ -23560,6 +23650,48 @@ async function postRule(body) {{
 function logBuy(code, name, px, sh, role) {{ postRule({{action:'add_stock_lot', code, name, buy_price:px, shares:sh, role:role||'core'}}); }}
 function markBeHalf(index, px) {{ postRule({{action:'mark_be_half', index, sell_price:px}}); }}
 function resetHalt(curEq) {{ postRule({{action:'reset_halt_cooldown', cur_equity:curEq}}); }}
+function fillQa(txt) {{
+  document.getElementById('qaText').value = txt;
+  document.getElementById('qaCode').value = '';
+  document.getElementById('qaPx').value = '';
+  document.getElementById('qaRet').value = '';
+  document.getElementById('qaDays').value = '';
+  askStrategy();
+}}
+async function askStrategy() {{
+  const box = document.getElementById('qaOut');
+  box.style.display = 'block';
+  box.innerHTML = '<div class="mu">⏳ 正在计算近6年股价区间与概率分布并执行策略裁决...</div>';
+  const body = {{
+    question: document.getElementById('qaText').value.trim(),
+    code: document.getElementById('qaCode').value.trim() || null,
+    price: document.getElementById('qaPx').value ? Number(document.getElementById('qaPx').value) : null,
+    return_pct: document.getElementById('qaRet').value ? Number(document.getElementById('qaRet').value) : null,
+    days_held: document.getElementById('qaDays').value ? Number(document.getElementById('qaDays').value) : null
+  }};
+  const r = await fetch('/api/strategy_qa', {{method:'POST', headers:{{'Content-Type':'application/json'}}, body: JSON.stringify(body)}});
+  const d = await r.json();
+  if (!d.ok) {{ box.innerHTML = `<div style="color:#f87171">❌ ${{d.verdict || d.error}}</div>`; return; }}
+  const sy = d.six_year, ind = d.indicators, kl = sy.kelly || {{}};
+  const bars = (sy.bins || []).map(b => {{
+    const isC = b.idx === sy.cur_bin.idx;
+    const h = Math.max(8, Math.min(48, Math.round(b.pct * 1.6)));
+    return `<div style="flex:1;text-align:center;font-size:10.5px">` +
+      `<div style="color:${{isC?'#fbbf24':'#94a3b8'}}">${{b.pct.toFixed(1)}}%</div>` +
+      `<div style="height:48px;display:flex;align-items:flex-end;justify-content:center"><div style="width:76%;height:${{h}}px;background:${{isC?'#f59e0b':'#3b82f6'}};border-radius:3px 3px 0 0"></div></div>` +
+      `<div style="color:${{isC?'#fbbf24':'#64748b'}};white-space:nowrap">${{Number(b.lo).toFixed(sy.cur_bin.lo<2?2:1)}}</div></div>`;
+  }}).join('');
+  const rs = (d.reasons || []).map(x => `<li>${{x}}</li>`).join('');
+  const ac = (d.action_steps || []).map(x => `<li style="color:#34d399"><b>${{x}}</b></li>`).join('');
+  box.innerHTML =
+    `<div style="font-size:15px;font-weight:800;margin-bottom:6px">${{d.verdict}}</div>` +
+    `<div style="padding:7px;background:#020617;border-radius:6px;margin-bottom:6px">` +
+    `<div><b>① 近6年股价区间与概率</b>：<b>${{sy.code}} ${{sy.name}}</b>（${{sy.n_days}}天）全区间 <b>${{sy.range_6y}}</b> ｜ 评估价 <b>${{sy.eval_price}}</b> (2019排位 <b>${{ind.rank_pct}}%</b>) ｜ 所处带 <b>[${{Number(sy.cur_bin.lo).toFixed(2)}}~${{Number(sy.cur_bin.hi).toFixed(2)}}] (${{sy.cur_bin.days}}天/${{sy.cur_bin.pct}}%)</b> ｜ 6年中枢 <b>[${{Number(sy.peak_bin.lo).toFixed(2)}}~${{Number(sy.peak_bin.hi).toFixed(2)}}] (${{sy.peak_bin.pct}}%)</b></div>` +
+    `<div style="display:flex;gap:3px;margin-top:6px;align-items:flex-end">${{bars}}</div>` +
+    `<div class="mu" style="margin-top:4px">1/4 凯利仓位：该区间60日历史胜率≈${{kl.win_prob}}% · 赔率≈${{kl.odds_b}} → 全凯利 ${{(kl.full_kelly_pct||0)}}% → <b>1/4凯利推荐单槽上限 ${{kl.quarter_kelly_pct}}%</b>（建议 ${{ind.rec_shares}} 股 / ¥${{ind.rec_amt}}）｜ Han趋势 ${{ind.trend_score}}/5 · 20日MAX=${{ind.max20}}% · 异常换手=${{ind.abturn}}x</div>` +
+    `</div>` +
+    `<ul style="margin:4px 0 0 18px;padding:0;line-height:1.6">${{rs}}${{ac}}</ul>`;
+}}
 function saveAcc() {{ postRule({{action:'update_account', capital:Number(document.getElementById('accCap').value||50000), quarter_realized_pnl:Number(document.getElementById('accQpnl').value||0)}}); }}
 function rmLot(index) {{ postRule({{action:'remove_stock_lot', index}}); }}
 function delFund(code) {{ postRule({{action:'delete_fund', code}}); }}
@@ -23631,6 +23763,590 @@ function renderLadder() {{
 }}
 renderLadder();
 </script></body></html>"""
+
+
+def _resolve_stock_code_from_text(text: str) -> Tuple[Optional[str], str]:
+    """从自然语言或代码输入中解析 6 位股票/ETF 代码与标准名称。"""
+    s_txt = str(text or "").strip()
+    if not s_txt:
+        return None, ""
+    m = re.search(r"(?<!\d)(\d{6})(?!\d)", s_txt)
+    if m:
+        c = m.group(1)
+        return c, STOCK_NAME_OVERRIDES.get(c, c)
+    norm_txt = re.sub(r"\s+", "", s_txt).upper()
+    # 先匹配已知自选名称（长名优先避免短前缀冲突）
+    candidates = sorted(STOCK_NAME_OVERRIDES.items(), key=lambda kv: len(str(kv[1])), reverse=True)
+    for c, nm in candidates:
+        nm_u = str(nm or "").replace(" ", "").upper()
+        if nm_u and nm_u in norm_txt:
+            return str(c), str(nm)
+    # 回退检查基线文件里的名称
+    try:
+        if os.path.exists(PRICE_FREQ_BASELINE_FILE):
+            with open(PRICE_FREQ_BASELINE_FILE, "r", encoding="utf-8") as fh:
+                bl = json.load(fh)
+            for c, info in (bl.get("stocks") or {}).items():
+                nm_u = str(info.get("name") or "").replace(" ", "").upper()
+                if nm_u and nm_u in norm_txt:
+                    return str(c), str(info.get("name") or c)
+    except Exception:
+        pass
+    return None, ""
+
+
+def _parse_strategy_question(question: str = "", code: Optional[str] = None,
+                             price: Optional[float] = None, return_pct: Optional[float] = None,
+                             buy_price: Optional[float] = None, days_held: Optional[int] = None,
+                             day_pct: Optional[float] = None, shares: Optional[int] = None,
+                             be_armed: Optional[bool] = None, intent: Optional[str] = None) -> Dict[str, Any]:
+    """解析用户的自然语言问句（代码/名称、现价、买入价、盈亏收益率、持有天数、买/卖意图）。"""
+    q_raw = str(question or "").strip()
+    c_parsed, nm_parsed = _resolve_stock_code_from_text(q_raw)
+    res_code = str(code or c_parsed or "").strip() or None
+    res_name = STOCK_NAME_OVERRIDES.get(res_code, nm_parsed or res_code or "") if res_code else ""
+
+    cleaned = re.sub(r"(?<!\d)\d{6}(?!\d)", " ", q_raw) if q_raw else ""
+
+    # 收益率 / 盈亏百分比
+    res_ret = float(return_pct) if return_pct is not None else None
+    if res_ret is None and cleaned:
+        m_ret = re.search(
+            r"(收益率|收益|盈利|盈了|浮盈|赚了|赚|亏损|亏了|浮亏|亏)\s*[:：]?\s*([+-]?\d+(?:\.\d+)?)\s*%?",
+            cleaned,
+        )
+        if m_ret:
+            kw, val_s = m_ret.group(1), m_ret.group(2)
+            v = float(val_s)
+            if kw in ("亏损", "亏了", "浮亏", "亏") and v > 0:
+                v = -v
+            res_ret = v
+            cleaned = cleaned.replace(m_ret.group(0), " ")
+
+    # 当日涨跌幅
+    res_day_pct = float(day_pct) if day_pct is not None else None
+    if res_day_pct is None and cleaned:
+        m_dp = re.search(r"(今日涨跌|当日涨跌|今日跌|当日跌|大跌|暴跌|下跌|跌了|跌|今日涨|大涨|上涨|涨了|涨)\s*[:：]?\s*([+-]?\d+(?:\.\d+)?)\s*%", cleaned)
+        if m_dp:
+            kw, v = m_dp.group(1), float(m_dp.group(2))
+            if "跌" in kw and v > 0:
+                v = -v
+            res_day_pct = v
+            cleaned = cleaned.replace(m_dp.group(0), " ")
+
+    # 买入成本价与当前股价
+    res_bp = float(buy_price) if buy_price is not None and float(buy_price) > 0 else None
+    if res_bp is None and cleaned:
+        m_bp = re.search(r"(?:买入价|成本价|买价|买入|成本)\s*[:：]?\s*(\d+(?:\.\d+)?)", cleaned)
+        if m_bp:
+            res_bp = float(m_bp.group(1))
+            cleaned = cleaned.replace(m_bp.group(0), " ")
+
+    res_px = float(price) if price is not None and float(price) > 0 else None
+    if res_px is None and cleaned:
+        m_px = re.search(r"(?:现价|股价|当前价|价格|市价)\s*[:：]?\s*(\d+(?:\.\d+)?)", cleaned)
+        if m_px:
+            res_px = float(m_px.group(1))
+            cleaned = cleaned.replace(m_px.group(0), " ")
+
+    # 持有天数与股数
+    res_days = int(days_held) if days_held is not None else None
+    if res_days is None and cleaned:
+        m_dy = re.search(r"(?:持有|持仓|拿了|拿|等了|等)?\s*(\d+)\s*(?:天|个交易日|日)", cleaned)
+        if m_dy:
+            res_days = int(m_dy.group(1))
+            cleaned = cleaned.replace(m_dy.group(0), " ")
+
+    res_sh = int(shares) if shares is not None else None
+    if res_sh is None and cleaned:
+        m_sh = re.search(r"(\d+)\s*股", cleaned)
+        if m_sh:
+            res_sh = int(m_sh.group(1))
+            cleaned = cleaned.replace(m_sh.group(0), " ")
+
+    # 兜底提取独立裸价格（如 "002531 5.09 能不能买"）
+    if res_px is None and cleaned:
+        cleaned_no_pct = re.sub(r"[+-]?\d+(?:\.\d+)?\s*%", " ", cleaned)
+        nums = re.findall(r"(?<![.\d])(\d+(?:\.\d+)?)(?!\d)", cleaned_no_pct)
+        if nums:
+            cand = float(nums[0])
+            if 0.2 <= cand <= 5000.0:
+                res_px = cand
+
+    if res_ret is None and (res_bp is not None) and (res_px is not None) and res_bp > 0:
+        res_ret = round((res_px / res_bp - 1.0) * 100.0, 2)
+
+    res_be = bool(be_armed) if be_armed is not None else bool(q_raw and ("已卖半" in q_raw or "已保本" in q_raw or "触发保本" in q_raw))
+
+    res_intent = str(intent or "").strip().lower()
+    if not res_intent:
+        has_sell_kw = any(k in q_raw for k in ("卖", "抛", "止损", "止盈", "割肉", "清仓", "减仓", "出局"))
+        has_buy_kw = any(k in q_raw for k in ("买", "抄底", "加仓", "建仓", "入场", "补仓"))
+        if res_ret is not None or res_bp is not None or (has_sell_kw and not has_buy_kw):
+            res_intent = "sell"
+        elif has_buy_kw and not has_sell_kw:
+            res_intent = "buy"
+        elif has_buy_kw and has_sell_kw:
+            res_intent = "both"
+        else:
+            res_intent = "both"
+
+    return {
+        "question": q_raw,
+        "code": res_code,
+        "name": res_name,
+        "price": res_px,
+        "buy_price": res_bp,
+        "return_pct": res_ret,
+        "day_pct": res_day_pct,
+        "days_held": res_days,
+        "shares": res_sh,
+        "be_armed": res_be,
+        "intent": res_intent,
+    }
+
+
+def _compute_6y_profile_for_qa(code: str, eval_price: Optional[float] = None,
+                               use_live: bool = True) -> Dict[str, Any]:
+    """第一步强制先算某只股票近 6 年股价区间与 10 档概率分布，以及所处区间历史 60 日胜率/凯利建议参数。"""
+    root_dir = StockDataFetcher._resolve_local_root()
+    df = None
+    nm = STOCK_NAME_OVERRIDES.get(code, code)
+    if root_dir:
+        d_loc, _ = _mh_load_local_rich(code, root_dir)
+        if d_loc is not None and len(d_loc) >= 5:
+            df = d_loc
+            if "name" in d_loc.columns and len(d_loc) and code not in STOCK_NAME_OVERRIDES:
+                nm = str(d_loc["name"].iloc[-1])
+    if df is None and use_live:
+        try:
+            start_s = (dt.date.today() - dt.timedelta(days=365 * 6 + 30)).strftime("%Y%m%d")
+            df = StockDataFetcher().fetch(code, start_s, dt.date.today().strftime("%Y%m%d"))
+        except Exception:
+            df = None
+
+    live_q: Dict[str, Any] = {}
+    if use_live:
+        try:
+            live_q = (StockDataFetcher.fetch_realtime_batch([code], include_indices=False).get("quotes") or {}).get(code) or {}
+        except Exception:
+            live_q = {}
+
+    base_entry: Optional[Dict[str, Any]] = None
+    if df is not None and len(df) >= 5 and "close" in df.columns:
+        df_s = df.copy()
+        df_s["date_str"] = pd.to_datetime(df_s["date"]).dt.strftime("%Y-%m-%d")
+        df_s = df_s.dropna(subset=["close"]).sort_values("date_str").reset_index(drop=True)
+        last_d = str(df_s["date_str"].iloc[-1])
+        try:
+            anchor = dt.datetime.strptime(last_d, "%Y-%m-%d").date()
+            start_6y = anchor.replace(year=anchor.year - 6).strftime("%Y-%m-%d")
+        except Exception:
+            start_6y = (dt.date.today() - dt.timedelta(days=365 * 6)).strftime("%Y-%m-%d")
+        sub6 = df_s[df_s["date_str"] >= start_6y].reset_index(drop=True)
+        if len(sub6) < 5:
+            sub6 = df_s
+        base_entry = _compute_6y_freq_from_series(
+            code, nm, sub6["date_str"].tolist(), [float(v) for v in sub6["close"].tolist()]
+        )
+    elif os.path.exists(PRICE_FREQ_BASELINE_FILE):
+        try:
+            with open(PRICE_FREQ_BASELINE_FILE, "r", encoding="utf-8") as fh:
+                bl = json.load(fh)
+            base_entry = (bl.get("stocks") or {}).get(code)
+            sub6 = None
+        except Exception:
+            base_entry = None
+            sub6 = None
+    else:
+        sub6 = None
+
+    if not base_entry:
+        return {"ok": False, "error": f"未找到 {code} 的近6年历史行情数据（本地CSV与在线接口均无记录）"}
+
+    dec = int(base_entry.get("dec", 2))
+    n_days = int(base_entry["n_days"])
+    bins = [dict(x) for x in (base_entry.get("bins") or [])]
+    p_min = float(base_entry["p_min"])
+    p_max = float(base_entry["p_max"])
+    mode_price = float(base_entry["mode_price"])
+    mode_days = int(base_entry["mode_days"])
+    mode_pct = float(base_entry["mode_pct"])
+
+    cur_px = float(eval_price) if (eval_price is not None and float(eval_price) > 0) else (
+        float(live_q["price"]) if live_q.get("price") else float(base_entry.get("last_price", mode_price))
+    )
+    cur_px = round(cur_px, dec)
+
+    cur_idx = 0
+    breakout_note = ""
+    if cur_px < float(bins[0]["lo"]):
+        cur_idx = 0
+        breakout_note = "跌破6年最低区间"
+    elif cur_px > float(bins[-1]["hi"]):
+        cur_idx = len(bins) - 1
+        breakout_note = "突破6年最高区间"
+    else:
+        for bi, bn in enumerate(bins):
+            if float(bn["lo"]) - 1e-9 <= cur_px <= float(bn["hi"]) + 1e-9:
+                cur_idx = bi
+                break
+            if bi == len(bins) - 1:
+                cur_idx = bi
+
+    for bn in bins:
+        bn["pct"] = round(int(bn["days"]) / max(1, n_days) * 100.0, 1)
+    peak_bin = max(bins, key=lambda x: int(x["days"]))
+    cur_bin = bins[cur_idx]
+    cum_below_pct = round(sum(int(bn["days"]) for bn in bins[:cur_idx + 1]) / max(1, n_days) * 100.0, 1)
+
+    # 经验 60 日前向胜率与赔率 -> 供 MacLean-Thorp-Ziemba 1/4 凯利计算
+    kelly_win_p = 0.52
+    kelly_odds_b = 1.35
+    kelly_quarter = 0.0
+    kelly_n = 0
+    if df is not None and len(df) >= 80 and "close" in df.columns:
+        cs = df.sort_values("date")["close"].astype(float).values
+        lo_b, hi_b = float(cur_bin["lo"]), float(cur_bin["hi"])
+        fwd_rets = []
+        for idx_c in range(len(cs) - 60):
+            if cur_idx <= 1:
+                hit = cs[idx_c] <= hi_b
+            else:
+                hit = lo_b <= cs[idx_c] <= hi_b
+            if hit:
+                fwd_rets.append(cs[idx_c + 60] / max(1e-9, cs[idx_c]) - 1.0)
+        if len(fwd_rets) >= 8:
+            kelly_n = len(fwd_rets)
+            wins_f = [r for r in fwd_rets if r > 0.002]
+            loss_f = [abs(r) for r in fwd_rets if r <= 0.002]
+            kelly_win_p = len(wins_f) / len(fwd_rets)
+            avg_w = (sum(wins_f) / len(wins_f)) if wins_f else 0.08
+            avg_l = (sum(loss_f) / len(loss_f)) if loss_f else 0.06
+            kelly_odds_b = max(0.3, avg_w / max(0.01, avg_l))
+    q_p = 1.0 - kelly_win_p
+    f_full = max(0.0, (kelly_odds_b * kelly_win_p - q_p) / max(0.01, kelly_odds_b))
+    kelly_quarter = round(min(0.20, 0.25 * f_full), 4)  # 分数1/4凯利且封顶单槽20%
+
+    return {
+        "ok": True,
+        "code": code,
+        "name": STOCK_NAME_OVERRIDES.get(code, nm),
+        "dec": dec,
+        "n_days": n_days,
+        "first_date": base_entry.get("first_date", ""),
+        "last_date": base_entry.get("last_date", ""),
+        "eval_price": cur_px,
+        "live_quote": live_q,
+        "df_raw": df,
+        "p_min": p_min,
+        "p_max": p_max,
+        "range_6y": f"{p_min:.{dec}f}~{p_max:.{dec}f}",
+        "mode_price": mode_price,
+        "mode_days": mode_days,
+        "mode_pct": mode_pct,
+        "cur_bin_idx": cur_idx,
+        "cur_bin": cur_bin,
+        "peak_bin": peak_bin,
+        "cum_below_pct": cum_below_pct,
+        "breakout_note": breakout_note,
+        "bins": bins,
+        "kelly": {
+            "sample_n": kelly_n,
+            "win_prob": round(kelly_win_p * 100.0, 1),
+            "odds_b": round(kelly_odds_b, 2),
+            "full_kelly_pct": round(f_full * 100.0, 1),
+            "quarter_kelly_pct": round(kelly_quarter * 100.0, 1),
+        },
+    }
+
+
+def answer_strategy_question(question: str = "", code: Optional[str] = None,
+                             price: Optional[float] = None, return_pct: Optional[float] = None,
+                             buy_price: Optional[float] = None, days_held: Optional[int] = None,
+                             day_pct: Optional[float] = None, shares: Optional[int] = None,
+                             be_armed: Optional[bool] = None, intent: Optional[str] = None,
+                             use_live: bool = True, include_market_guard: bool = True) -> Dict[str, Any]:
+    """『设计根据策略的一问一答』核心引擎：
+    步骤一：必先计算该股近 6 年股价区间与 10 档出现概率分布 + 分数凯利(1/4 Kelly)测算；
+    步骤二：核验 2019~2026 历史排位、Han 多周期趋势分、Bali 彩票/换手风险、ATR14 与大盘 MA20 开关；
+    步骤三：针对用户输入的股价、收益率(亏损/盈利%)与持有天数，按保本优先·文献增强体系给出明确买/卖裁决与一问一答文本。
+    """
+    parsed = _parse_strategy_question(
+        question=question, code=code, price=price, return_pct=return_pct,
+        buy_price=buy_price, days_held=days_held, day_pct=day_pct,
+        shares=shares, be_armed=be_armed, intent=intent,
+    )
+    c = parsed.get("code")
+    if not c:
+        return {
+            "ok": False,
+            "parsed": parsed,
+            "verdict": "请先提供 6 位股票代码或自选股名称（如 `002531`、`天顺风能`、`600519`）。",
+            "answer_text": "未能识别股票代码或名称，请输入如：`002531 股价5.09 亏损6% 要不要卖` 或 `600207 现价3.86 能不能买`。",
+        }
+
+    # 仅在询问卖出或未明确给出买入意图且未自带成本时，自动读取本地持有该股的上下文
+    st = _load_my_rules_state()
+    matched_lot = next((l for l in (st.get("stock_lots") or []) if l.get("code") == c), None)
+    if matched_lot and parsed["intent"] != "buy" and return_pct is None and parsed["return_pct"] is None:
+        if parsed["buy_price"] is None:
+            parsed["buy_price"] = float(matched_lot["buy_price"])
+        if parsed["days_held"] is None and matched_lot.get("buy_date"):
+            try:
+                parsed["days_held"] = (dt.date.today() - dt.datetime.strptime(str(matched_lot["buy_date"]), "%Y-%m-%d").date()).days
+            except Exception:
+                pass
+        if not parsed["be_armed"] and matched_lot.get("be_armed"):
+            parsed["be_armed"] = True
+        if parsed["shares"] is None:
+            parsed["shares"] = int(matched_lot.get("shares") or 0)
+
+    prof = _compute_6y_profile_for_qa(c, eval_price=parsed["price"], use_live=use_live)
+    if not prof.get("ok"):
+        return {"ok": False, "parsed": parsed, "verdict": prof.get("error", "数据不足"), "answer_text": prof.get("error", "数据不足")}
+
+    px = float(prof["eval_price"])
+    dec = int(prof["dec"])
+    if parsed["return_pct"] is None and parsed["buy_price"]:
+        parsed["return_pct"] = round((px / parsed["buy_price"] - 1.0) * 100.0, 2)
+
+    # 2019~2026 历史排位与技术/排雷因子
+    df = prof.get("df_raw")
+    rank_pct = 50.0
+    rank_day, rank_n = 1, prof["n_days"]
+    ma5 = ma10 = ma20 = ma60 = ma120 = px
+    trend_score = 0
+    max20 = 3.0
+    abturn = 1.0
+    amt20 = 5e7
+    ret20 = 0.0
+    bbw_squeezed = False
+    prev_day_pct = 0.0
+    if df is not None and len(df) >= 5:
+        pct_item = _compute_single_price_percentile(
+            df, code=c, name=prof["name"], start="20190101",
+            live_quote={"price": px, "pct": parsed["day_pct"] or prof["live_quote"].get("pct")},
+        )
+        if pct_item:
+            rank_pct = float(pct_item["rank_pct"])
+            rank_day, rank_n = int(pct_item["rank_day"]), int(pct_item["n_days"])
+        sub = df.sort_values("date").tail(260).reset_index(drop=True)
+        closes = [float(v) for v in sub["close"].tolist()]
+        if closes and abs(px - closes[-1]) > 1e-4:
+            prev_day_pct = ((closes[-1] / closes[-2] - 1.0) * 100.0) if len(closes) >= 2 else 0.0
+            closes = closes + [px]
+        elif len(closes) >= 2:
+            prev_day_pct = (closes[-2] / closes[-3] - 1.0) * 100.0 if len(closes) >= 3 else 0.0
+        ma5 = sum(closes[-5:]) / min(5, len(closes))
+        ma10 = sum(closes[-10:]) / min(10, len(closes))
+        ma20 = sum(closes[-20:]) / min(20, len(closes))
+        ma60 = sum(closes[-60:]) / min(60, len(closes))
+        ma120 = sum(closes[-120:]) / min(120, len(closes))
+        trend_score = int(px > ma20) + int(px > ma60) + int(px > ma120) + int(ma20 > ma60) + int(ma60 > ma120)
+        rets20 = [(closes[i] / max(1e-9, closes[i - 1]) - 1.0) * 100.0 for i in range(max(1, len(closes) - 20), len(closes))]
+        max20 = max(rets20) if rets20 else 0.0
+        ret20 = (closes[-1] / closes[-21] - 1.0) * 100.0 if len(closes) >= 21 else 0.0
+        amts = [float(v) for v in (sub["amount"].tolist() if "amount" in sub.columns else [5e7] * len(sub))]
+        amt20 = sum(amts[-20:]) / min(20, len(amts)) if amts else 5e7
+        trns = [float(v) if pd.notna(v) else 2.0 for v in (sub["turnover"].tolist() if "turnover" in sub.columns else [2.0] * len(sub))]
+        trn20 = sum(trns[-20:]) / min(20, len(trns))
+        trn250 = sum(trns) / max(1, len(trns))
+        abturn = trn20 / max(0.1, trn250)
+        if len(closes) >= 40:
+            bbws = []
+            for k in range(max(20, len(closes) - 105), len(closes)):
+                w = closes[k - 19:k + 1]
+                m = sum(w) / 20.0
+                sd = (sum((x - m) ** 2 for x in w) / 20.0) ** 0.5
+                bbws.append(4.0 * sd / max(1e-9, m))
+            if bbws:
+                bbw_squeezed = bool(bbws[-1] <= sorted(bbws)[max(0, int(len(bbws) * 0.20))])
+
+    atr14 = _calc_recent_atr14(c, px)
+    stop_atr_px = round(max(0.01, px - 2.5 * atr14), dec)
+    stop_atr_pct = round((stop_atr_px / max(1e-9, px) - 1.0) * 100.0, 1)
+    stop_cat_px = round(px * 0.88, dec)
+
+    mg = _compute_sh_market_guard(use_live=use_live) if include_market_guard else {}
+    sat_unlocked = True if (mg.get("price") is None or mg.get("ma20") is None) else (float(mg["price"]) >= float(mg["ma20"]))
+
+    acc = st.get("account") or {"capital": 50000.0, "peak_equity": 50000.0, "quarter_realized_pnl": 0.0}
+    cap = max(1000.0, float(acc.get("capital") or 50000.0))
+    cur_eq = cap + float(acc.get("quarter_realized_pnl") or 0.0)
+    dd_halted = bool((cur_eq / max(1.0, float(acc.get("peak_equity") or cap)) - 1.0) * 100.0 <= -15.0)
+    # 1/4凯利建议单槽资金（至少够买约1万元以锁5元佣金，上限不超过总资金20%）
+    kelly_pct = float(prof["kelly"]["quarter_kelly_pct"])
+    slot_cap_yuan = round(max(5000.0, cur_eq * 0.20), 0)
+    kelly_yuan = round(cur_eq * (kelly_pct / 100.0), 0) if kelly_pct > 0 else 0.0
+    rec_budget = min(slot_cap_yuan, max(10000.0, kelly_yuan)) if kelly_yuan >= 5000.0 else slot_cap_yuan
+    rec_shares = max(100, round(rec_budget / max(1e-6, px * 100.0)) * 100)
+
+    is_st = "ST" in str(prof["name"]).upper()
+    lottery_bad = bool(max20 >= 9.5 or abturn > 3.0)
+    high_crash_risk = bool(rank_pct >= 85.0 and ret20 >= 25.0)
+    low_liq = bool(df is not None and "amount" in df.columns and amt20 < 3e7)
+
+    day_chg = parsed["day_pct"] if parsed["day_pct"] is not None else (
+        float(prof["live_quote"]["pct"]) if prof["live_quote"].get("pct") is not None else None
+    )
+    stabilized_up = bool(prev_day_pct <= -4.5 and (day_chg or 0.0) > 0.5 and px >= ma5)
+
+    # === 策略裁决逻辑 ===
+    verdict = ""
+    reasons: List[str] = []
+    action_steps: List[str] = []
+    cur_bin = prof["cur_bin"]
+    pk_bn = prof["peak_bin"]
+
+    if parsed["intent"] == "sell" or (parsed["intent"] != "buy" and parsed["return_pct"] is not None):
+        r_pct = float(parsed["return_pct"] if parsed["return_pct"] is not None else 0.0)
+        bp_ref = parsed["buy_price"] or round(px / max(0.01, 1.0 + r_pct / 100.0), dec)
+        atr_bp = _calc_recent_atr14(c, bp_ref)
+        sl_cat_bp = round(bp_ref * 0.88, dec)
+        sl_atr_bp = round(max(0.01, bp_ref - 2.5 * atr_bp), dec)
+        be_px_bp = round(bp_ref * 1.004, 3 if bp_ref < 2 else 2)
+        tp6_bp = round(bp_ref * 1.06, dec)
+        trail_bp = round(max(be_px_bp, px * 0.93, ma10), dec)
+        d_held = parsed["days_held"]
+        sh_held = parsed["shares"] or rec_shares
+        half_sh = max(100, int((sh_held // 2) // 100) * 100) if sh_held >= 200 else sh_held
+
+        if r_pct <= -12.0:
+            verdict = f"🚨 建议卖出（全清止损）：当前亏损 {r_pct:.2f}% 已触及 -12% 灾备硬底线"
+            reasons.append(f"保本铁律：跌破 -12% 灾备底线（约 {sl_cat_bp}）必须无条件清仓保本，防黑天鹅连续破位。")
+            action_steps.append(f"立即卖出全部 {sh_held} 股，保住剩余本金；冷静后等 2019 排位企稳再找低吸机会。")
+        elif parsed["be_armed"] and r_pct <= 0.45:
+            verdict = f"🛡️ 建议卖出（平保出局）：曾触发保本后收益回落至 {r_pct:+.2f}%（≤+0.40%保本线）"
+            reasons.append("已触发过 +6% 卖半保本，现回踩成本保护线 (+0.40%，覆盖约 0.19% 双向税费)，绝不让盈利单变亏损单。")
+            action_steps.append(f"挂市价或 {be_px_bp} 卖出剩余全部持仓。")
+        elif d_held is not None and d_held > 5 and px <= sl_atr_bp:
+            verdict = f"🔴 建议卖出（收盘破位止损）：持有 {d_held} 天(>5天等待期)且跌破 -2.5×ATR14({sl_atr_bp})"
+            reasons.append("Kaminski & Lo (2014) + 本软件 A4 实证：已过前 5 天噪声等待期且跌破结构防线，收盘仍在其下不扛阴跌。")
+            action_steps.append(f"若今日 14:50 收盘仍低于 {sl_atr_bp}，执行全清退出。")
+        elif r_pct >= 12.0:
+            if px < trail_bp or px < ma10 or high_crash_risk:
+                verdict = f"🔴 建议卖出（高位追踪止盈落袋）：已大幅盈利 {r_pct:+.2f}%，且触发追踪回撤/MA10 或高位过热警戒"
+                reasons.append(f"已超过 +12% 移动追踪门槛；当前跌破 10 日均线({ma10:.2f})/追踪止盈线({trail_bp})或进入 6 年高位风险区(排位{rank_pct:.1f}%)。")
+                action_steps.append(f"建议今日落袋卖出剩余 {sh_held} 股，收益计入本季 +10% 进度。")
+            else:
+                verdict = f"🚀 建议继续持有奔跑（不盲目全卖）：盈利 {r_pct:+.2f}% ≥+12%，且仍稳居 MA10({ma10:.2f}) 上方"
+                reasons.append("基于文献升级版「追踪奔跑止盈」：取消死板 +15% 封顶，让主升浪利润奔跑（2019~2026 自选实证年化从 4.8% 提至 11.0%）。")
+                action_steps.append(f"守移动追踪止盈线 {trail_bp}（最高价回撤 -7% 或收盘破 MA10={ma10:.2f} 才全清）；若未卖半可先卖一半 {half_sh} 股。")
+        elif r_pct >= 6.0:
+            if parsed["be_armed"]:
+                verdict = f"🟢 建议持有剩余半仓（已保本）：收益 {r_pct:+.2f}%，保本防线已锁在 {be_px_bp}"
+                reasons.append("你已保本护航且盈利远超约 0.19% 税费，可拿余仓等跨过 +12% 进入追踪奔跑，或达 6 年阻力高区兑现。")
+                action_steps.append(f"余仓防守放在 {be_px_bp}(+0.40%)，突破 {round(bp_ref*1.12, dec)}(+12%) 后切入 7% 回撤追踪止盈。")
+            else:
+                verdict = f"🟢 建议「先卖一半 + 推保本」：盈利 {r_pct:+.2f}% 已达 +6% 黄金减仓线（远超约 0.19% 税费）"
+                reasons.append(f"当前位于 6 年区间 [{cur_bin['lo']:.{dec}f}~{cur_bin['hi']:.{dec}f}]（概率 {cur_bin['pct']:.1f}%），先卖半落袋可彻底消除本金亏损风险。")
+                action_steps.append(f"1) 立即卖出 {half_sh} 股（50%）锁定利润；2) 剩余半仓止损立刻上移至 {be_px_bp} (+0.40%)；3) 冲上 {round(bp_ref*1.12, dec)} 后开启不封顶追踪。")
+        elif r_pct > 0.25:
+            verdict = f"🟡 建议暂不急卖（持有等+6%卖半线）：当前微利 {r_pct:+.2f}%，刚过手续费但未达减仓区"
+            reasons.append("小赚 1%~5% 就全卖容易卖飞大反弹，且未破任何保本止损线；先按等待期与结构止损防守。")
+            action_steps.append(f"目标看 +6% 卖半价 {tp6_bp}；防守看{'前5天灾备 '+str(sl_cat_bp) if (d_held is not None and d_held<=5) else '过5天收盘ATR '+str(sl_atr_bp)+' / 灾备 '+str(sl_cat_bp)}。")
+        else:
+            # 亏损在 (-12%, +0.25%] 之间
+            if d_held is not None and d_held <= 5:
+                verdict = f"⏳ 建议暂不割肉（前 5 天等待期抗洗盘）：当前 {r_pct:+.2f}%，仍在第 {d_held} 天且未触及 -12% 灾备({sl_cat_bp})"
+                reasons.append("Kaminski & Lo (2014) 与 A4 实证证明：A 股前 5 天最易盘中洗盘；未破 -12% 灾备绝不在黎明前割肉。")
+                action_steps.append(f"前 5 天仅挂盘中 -12% 灾备底线 {sl_cat_bp}；第 6 天起启用收盘跌破 {sl_atr_bp}(-2.5×ATR14) 止损。")
+            elif px <= sl_atr_bp:
+                verdict = f"🔴 建议偏谨慎/若持仓>5天则收盘止损：当前 {r_pct:+.2f}% 已接近/低于 2.5×ATR 结构线({sl_atr_bp})"
+                reasons.append(f"结构止损参考价 {sl_atr_bp}，灾备硬底 {sl_cat_bp}；当前 6 年排位 {rank_pct:.1f}%。")
+                action_steps.append(f"若你已拿超过 5 天且收盘仍低于 {sl_atr_bp} 建议果断止损；若不满 5 天则守灾备 {sl_cat_bp} 等反抽。")
+            else:
+                verdict = f"⏳ 建议继续观察持有（未破止损）：当前 {r_pct:+.2f}%，尚未跌破 -2.5×ATR({sl_atr_bp}) 与 -12%({sl_cat_bp})"
+                reasons.append(f"该股 6 年中枢高频带为 [{pk_bn['lo']:.{dec}f}~{pk_bn['hi']:.{dec}f}]（概率 {pk_bn['pct']:.1f}%），当前未破防线，不必在情绪恐慌区提前割肉。")
+                action_steps.append(f"守前 5 天灾备 {sl_cat_bp} / 过 5 天收盘止损 {sl_atr_bp}；反弹至 {tp6_bp}(+6%) 先卖一半推保本。")
+    else:
+        # 买点决策树
+        is_core_hit = (not is_st) and (rank_pct < 10.0) and ((day_chg is not None and day_chg <= -5.0) or stabilized_up)
+        is_sat_dip = (not is_st) and (10.0 <= rank_pct < 50.0) and (not lottery_bad) and (not high_crash_risk) and (not low_liq) and (day_chg is not None and day_chg <= -3.0)
+        is_trend_pb = (not is_st) and (rank_pct < 65.0) and (trend_score >= 4) and (px >= ma60) and (not lottery_bad) and (not low_liq) and (day_chg is not None and day_chg <= -2.0)
+        if dd_halted:
+            verdict = "🔴 暂停新开仓：账户当前触发 -15% 回撤硬熔断"
+            reasons.append("保本优先第一准则：先等 20 日冷静期且上证站回 MA20 再点击总控台「冷静重启」。")
+        elif is_st:
+            verdict = "🔴 不建议买入（ST 退市与涨跌停流动性风险）"
+            reasons.append("规则明确禁止重仓/买入 ST 股，防 ±5% 一字板失灵。")
+        elif high_crash_risk or (lottery_bad and rank_pct >= 10.0):
+            verdict = f"🔴 不建议追买（触发高位暴跌/彩票股排雷：排位 {rank_pct:.1f}% · 近20日MAX={max20:.1f}% · 异常换手{abturn:.1f}x）"
+            reasons.append("Bali (2011) 与 Liu (2019) 实证证明高位/高MAX/高异常换手彩票股未来跑输且极易暴跌。")
+        elif is_core_hit:
+            verdict = f"🟢 可以买入（80% 核心低吸买点）：2019排位 {rank_pct:.1f}% (<10%) 且满足{'跌后翻红站上MA5' if stabilized_up else '大跌≥5%'}"
+            reasons.append(f"当前价 {px} 位于 6 年 [{cur_bin['lo']:.{dec}f}~{cur_bin['hi']:.{dec}f}]（概率 {cur_bin['pct']:.1f}%），同时大盘破 MA20 时核心最多占 2 手。")
+            action_steps.append(f"建议尾盘 14:30~15:00 下单 {rec_shares} 股（约 ¥{rec_shares*px:.0f}，1/4凯利上限 {prof['kelly']['quarter_kelly_pct']}%），前5天守灾备 {stop_cat_px}，第6天起守收盘ATR {stop_atr_px}。")
+        elif (is_sat_dip or is_trend_pb) and sat_unlocked:
+            kind_s = "Han多周期趋势强回踩" if is_trend_pb else "10%~50%稳健卫星回调"
+            verdict = f"🟠 可以轻仓买入（20% 卫星平滑仓 · {kind_s}）：大盘≥MA20 已解锁"
+            reasons.append(f"多周期趋势分 {trend_score}/5，6 年排位 {rank_pct:.1f}%，未触及高MAX/低流动性黑名单。")
+            action_steps.append(f"仅配 1 手（20%上限：{rec_shares} 股），前5天守灾备 {stop_cat_px}，第6天起守收盘 {stop_atr_px}。")
+        elif rank_pct < 10.0:
+            trig_5 = round(px / (1.0 + (day_chg or 0.0) / 100.0) * 0.95, dec) if day_chg is not None else round(px * 0.95, dec)
+            verdict = f"🟡 暂不急买（列为 <10% 核心候补）：排位已极低({rank_pct:.1f}%)，但今日未跌够 -5% 或尚未企稳"
+            reasons.append(f"该股处于 6 年低位区，不满足当日跌≥5%条件时不硬买。")
+            action_steps.append(f"提前挂低位告警价 {trig_5}（跌够 -5%）再买入 {rec_shares} 股；若出低位极窄压缩(BBW窄={bbw_squeezed})可列入潜伏重点盯盘。")
+        else:
+            verdict = f"🟡 建议观望暂不买：2019 排位 {rank_pct:.1f}%（非 <10% 核心底，且今日{'大盘破MA20卫星锁闭' if not sat_unlocked else '未触发趋势回踩/回调买点'}）"
+            reasons.append(f"近 6 年中枢高频带在 [{pk_bn['lo']:.{dec}f}~{pk_bn['hi']:.{dec}f}]（占比 {pk_bn['pct']:.1f}%），当前价未进入高赔率低吸区。")
+            action_steps.append(f"耐心等回落到核心低吸区，或关注列表里当日排位 <10% 且跌 ≥5% 的标的。")
+
+    # 拼装清晰可读的“一问一答”文本（第一步必先输出6年区间与概率，再给策略答案）
+    kl = prof["kelly"]
+    bins_brief = " | ".join(
+        f"[{b['lo']:.{dec}f}~{b['hi']:.{dec}f}:{b['pct']:.1f}%{'★' if b['idx']==prof['cur_bin_idx'] else ''}]"
+        for b in prof["bins"][:5]
+    )
+    bins_brief2 = " | ".join(
+        f"[{b['lo']:.{dec}f}~{b['hi']:.{dec}f}:{b['pct']:.1f}%{'★' if b['idx']==prof['cur_bin_idx'] else ''}]"
+        for b in prof["bins"][5:]
+    )
+    lines = [
+        f"【Q】{parsed['question'] or (c + ' ' + prof['name'] + ' 现价' + str(px))}",
+        f"【第一步 · 近6年股价区间与概率分布】{c} {prof['name']}（样本 {prof['n_days']} 天：{prof['first_date']}~{prof['last_date']}）",
+        f"  • 6年全区间：{prof['range_6y']} ｜ 评估价：{px}（2019~2026历史排位 {rank_pct:.1f}%，第{rank_day}/{rank_n}低）{(' · ' + prof['breakout_note']) if prof['breakout_note'] else ''}",
+        f"  • 所处价格带：[{cur_bin['lo']:.{dec}f}~{cur_bin['hi']:.{dec}f}]（出现 {cur_bin['days']} 天，概率 {cur_bin['pct']:.1f}%，≤当前带累计概率 {prof['cum_below_pct']:.1f}%）",
+        f"  • 6年最高频中枢：[{pk_bn['lo']:.{dec}f}~{pk_bn['hi']:.{dec}f}]（{pk_bn['days']} 天 / {pk_bn['pct']:.1f}%），众数单价 {prof['mode_price']}（{prof['mode_pct']:.2f}%）",
+        f"  • 十档分布：{bins_brief} || {bins_brief2}",
+        f"  • 1/4 凯利仓位测算（MacLean-Thorp-Ziemba）：该区间60日历史胜率≈{kl['win_prob']}%、赔率≈{kl['odds_b']}（n={kl['sample_n']}）→ 全凯利 {kl['full_kelly_pct']}% → 建议 1/4 凯利单槽上限 {kl['quarter_kelly_pct']}%（对应约 {rec_shares} 股/¥{rec_shares*px:.0f}）",
+        "",
+        f"【第二步 · 策略一问一答裁决】{verdict}",
+        f"  • 环境与排雷校验：Han趋势 {trend_score}/5 ｜ 20日MAX={max20:.1f}% · 异常换手={abturn:.1f}x ｜ 大盘={mg.get('status','未拉取')}",
+    ]
+    for r_t in reasons:
+        lines.append(f"  • 依据：{r_t}")
+    for a_t in action_steps:
+        lines.append(f"  • 动作：{a_t}")
+    lines.append("⚠ 仅按你设定的保本优先与文献策略逻辑客观测算，不构成投资建议、盈亏自负。")
+
+    return {
+        "ok": True,
+        "parsed": parsed,
+        "six_year": {
+            "code": c, "name": prof["name"], "eval_price": px, "n_days": prof["n_days"],
+            "range_6y": prof["range_6y"], "p_min": prof["p_min"], "p_max": prof["p_max"],
+            "mode_price": prof["mode_price"], "mode_pct": prof["mode_pct"],
+            "cur_bin": cur_bin, "peak_bin": pk_bn, "cum_below_pct": prof["cum_below_pct"],
+            "breakout_note": prof["breakout_note"], "bins": prof["bins"],
+            "kelly": prof["kelly"],
+        },
+        "indicators": {
+            "rank_pct": round(rank_pct, 1), "trend_score": trend_score,
+            "ma5": round(ma5, dec), "ma10": round(ma10, dec), "ma20": round(ma20, dec), "ma60": round(ma60, dec),
+            "atr14": round(atr14, 3), "stop_atr_price": stop_atr_px, "stop_atr_pct": stop_atr_pct,
+            "stop_cat_price": stop_cat_px, "max20": round(max20, 2), "abturn": round(abturn, 2),
+            "amt20": round(amt20, 0), "bbw_squeezed": bbw_squeezed, "is_st": is_st,
+            "lottery_bad": lottery_bad, "high_crash_risk": high_crash_risk, "low_liq": low_liq,
+            "rec_shares": rec_shares, "rec_amt": round(rec_shares * px, 2),
+            "market_guard": mg, "sat_unlocked": sat_unlocked,
+        },
+        "verdict": verdict,
+        "reasons": reasons,
+        "action_steps": action_steps,
+        "answer_text": "\n".join(lines),
+    }
 
 
 # 多模型投票默认用的一批"快模型"(核方法/惰性/符号回归太慢，投票统计不必全上)
@@ -24110,6 +24826,10 @@ def _build_arg_parser() -> argparse.ArgumentParser:
                    help="配合 --my-rules 导出每日可买清单 Markdown（供 GitHub 与微信推送）")
     p.add_argument("--rules-html", default="",
                    help="配合 --my-rules 导出独立 HTML 页面")
+    p.add_argument("--ask", default=None,
+                   help="策略一问一答：传入股票代码/名称、股价与盈亏%，先算6年区间概率再按保本+凯利策略给出买卖建议")
+    p.add_argument("--qa", action="store_true",
+                   help="启动交互式策略一问一答终端对话模式")
     return p
 
 
@@ -24626,6 +25346,28 @@ def main():
             print(" ", l)
         print("=" * 100)
         print("⚠ " + desk["disclaimer"])
+        return
+
+    # --ask / --qa：策略一问一答（先算6年区间与概率 -> 再按策略+凯利给出买卖裁决）
+    if getattr(args, "ask", None):
+        res_qa = answer_strategy_question(question=args.ask, use_live=True)
+        print(res_qa.get("answer_text") or res_qa.get("verdict"))
+        if args.json:
+            with open(args.json, "w", encoding="utf-8") as fh:
+                json.dump(res_qa, fh, ensure_ascii=False, indent=2)
+        return
+
+    if getattr(args, "qa", False):
+        print("💬 策略一问一答已启动（先算6年区间与概率，再按保本+文献策略回答买或卖；输入 q 退出）")
+        while True:
+            try:
+                q_line = input("\n你问> ").strip()
+            except EOFError:
+                break
+            if not q_line or q_line.lower() in ("q", "quit", "exit"):
+                break
+            res_qa = answer_strategy_question(question=q_line, use_live=True)
+            print(res_qa.get("answer_text") or res_qa.get("verdict"))
         return
 
     # --my-rules：每日专属可买入清单 + 低位<10%触发价雷达 + 基金止盈 + 大盘防线
