@@ -1623,3 +1623,9 @@ def test_push_message_multichannel_and_short_history(monkeypatch):
         "disclaimer": "test",
     })
     assert "数据不足6年" in md_out and "158061 创业板算力ETF" in md_out
+
+    # Verify Markdown -> responsive HTML conversion & auto spec resolution
+    html_mail = s._md_to_email_html("标题", "## 测试表\n| 代码 | 现价 |\n|---|---:|\n| **601238** | 4.35 |")
+    assert "<table>" in html_mail and "<b>601238</b>" in html_mail
+    monkeypatch.setenv("STOCK_PUSH_SPEC", "bark:AUTO_TEST_KEY")
+    assert s._resolve_push_spec("auto") == "bark:AUTO_TEST_KEY"

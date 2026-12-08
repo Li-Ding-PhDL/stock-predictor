@@ -20711,6 +20711,94 @@ def dip_recent_review(codes: Optional[List[str]] = None, presets: Optional[List[
             "disclaimer": "近期信号的实际涨跌回看，研究用途、非投资建议、盈亏自负；数据取决于本地更新到的最新交易日。"}
 
 
+def _md_to_email_html(title: str, md_text: str) -> str:
+    """将每日 Markdown 报告转为手机/QQ邮箱友好的响应式 HTML（表格、重点徽章自适应屏宽）。"""
+    import html as _html, re as _re
+    lines = str(md_text or "").splitlines()
+    out: List[str] = [
+        "<!doctype html><html><head><meta charset='utf-8'>",
+        "<meta name='viewport' content='width=device-width,initial-scale=1'>",
+        "<style>body{font-family:-apple-system,'PingFang SC','Microsoft YaHei',sans-serif;background:#f8fafc;color:#0f172a;margin:0;padding:12px;line-height:1.55;font-size:14px;}"
+        ".card{max-width:760px;margin:0 auto;background:#fff;border:1px solid #e2e8f0;border-radius:10px;padding:14px 16px;}"
+        "h2{margin:0 0 10px;font-size:17px;color:#0f172a;border-bottom:2px solid #0284c7;padding-bottom:6px;}"
+        "h3{margin:16px 0 8px;font-size:15px;color:#1e293b;}ul{margin:6px 0 10px 18px;padding:0;}li{margin:3px 0;}"
+        ".tbl-wrap{overflow-x:auto;margin:8px 0 12px;}table{width:100%;border-collapse:collapse;font-size:12.5px;}"
+        "th{background:#f1f5f9;color:#334155;text-align:left;padding:6px 8px;border-bottom:2px solid #cbd5e1;white-space:nowrap;}"
+        "td{padding:6px 8px;border-bottom:1px solid #e2e8f0;white-space:nowrap;}"
+        "tr:nth-child(even) td{background:#f8fafc;}blockquote{margin:10px 0 0;padding:8px 10px;background:#fffbeb;border-left:3px solid #f59e0b;color:#78350f;font-size:12px;}"
+        "code{background:#f1f5f9;padding:1px 4px;border-radius:4px;font-family:monospace;font-size:12px;}</style></head><body><div class='card'>",
+    ]
+    def _fmt_inline(s: str) -> str:
+        esc = _html.escape(s)
+        esc = _re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", esc)
+        esc = _re.sub(r"`([^`]+)`", r"<code>\1</code>", esc)
+        return esc
+    i = 0
+    in_ul = False
+    while i < len(lines):
+        ln = lines[i].rstrip()
+        if not ln.strip():
+            if in_ul:
+                out.append("</ul>"); in_ul = False
+            i += 1
+            continue
+        if ln.lstrip().startswith("|") and i + 1 < len(lines) and set(lines[i + 1].replace("|", "").replace(":", "").replace("-", "").strip()) == set():
+            if in_ul:
+                out.append("</ul>"); in_ul = False
+            headers = [c.strip() for c in ln.strip().strip("|").split("|")]
+            out.append("<div class='tbl-wrap'><table><thead><tr>" + "".join(f"<th>{_fmt_inline(h)}</th>" for h in headers) + "</tr></thead><tbody>")
+            i += 2
+            while i < len(lines) and lines[i].lstrip().startswith("|"):
+                cells = [c.strip() for c in lines[i].strip().strip("|").split("|")]
+                out.append("<tr>" + "".join(f"<td>{_fmt_inline(c)}</td>" for c in cells) + "</tr>")
+                i += 1
+            out.append("</tbody></table></div>")
+            continue
+        if ln.startswith("## "):
+            if in_ul: out.append("</ul>"); in_ul = False
+            out.append(f"<h2>{_fmt_inline(ln[3:])}</h2>")
+        elif ln.startswith("### "):
+            if in_ul: out.append("</ul>"); in_ul = False
+            out.append(f"<h3>{_fmt_inline(ln[4:])}</h3>")
+        elif ln.startswith("> "):
+            if in_ul: out.append("</ul>"); in_ul = False
+            out.append(f"<blockquote>{_fmt_inline(ln[2:])}</blockquote>")
+        elif ln.startswith("- "):
+            if not in_ul: out.append("<ul>"); in_ul = True
+            out.append(f"<li>{_fmt_inline(ln[2:])}</li>")
+        else:
+            if in_ul: out.append("</ul>"); in_ul = False
+            out.append(f"<p>{_fmt_inline(ln)}</p>")
+        i += 1
+    if in_ul:
+        out.append("</ul>")
+    if not lines:
+        out.append(f"<h2>{_html.escape(title)}</h2>")
+    out.append("</div></body></html>")
+    return "".join(out)
+
+
+def _resolve_push_spec(spec: str) -> str:
+    """解析推送配置；当 spec 为 auto/local 时，优先从环境变量 STOCK_PUSH_SPEC 或本地未入库文件 .push_config.json 读取。"""
+    s = str(spec or "").strip()
+    if s.lower() not in ("auto", "local"):
+        return s
+    env_s = str(os.environ.get("STOCK_PUSH_SPEC") or "").strip()
+    if env_s:
+        return env_s
+    for cfg_path in (os.path.join(BASE_DIR, ".push_config.json"), os.path.join(os.getcwd(), ".push_config.json")):
+        if os.path.exists(cfg_path):
+            try:
+                with open(cfg_path, "r", encoding="utf-8") as fh:
+                    obj = json.load(fh)
+                val = str(obj.get("push_spec") or "").strip()
+                if val:
+                    return val
+            except Exception:
+                pass
+    return ""
+
+
 def _push_single(spec: str, title: str, text: str) -> str:
     """单通道推送实现：支持突破 Server酱 5条/日限制的多种高配额/无限免费推送方式。"""
     spec = str(spec or "").strip()
@@ -20756,7 +20844,8 @@ def _push_single(spec: str, title: str, text: str) -> str:
                 to_addrs = [x.strip() for x in to_raw.split(",") if x.strip()]
             if not (sender and passwd and to_addrs):
                 return "smtp配置不完整(需发件人、SMTP授权码、收件人)"
-            msg = MIMEText(text, "plain", "utf-8")
+            html_body = _md_to_email_html(title, text)
+            msg = MIMEText(html_body, "html", "utf-8")
             msg["From"] = sender
             msg["To"] = ", ".join(to_addrs)
             msg["Subject"] = Header(title, "utf-8")
@@ -20865,9 +20954,10 @@ def _push_message(spec: str, title: str, text: str) -> str:
       - 'https://qyapi.weixin.qq.com/...' / 钉钉 / 飞书群机器人（企业微信可通过微信插件直接在微信收到）
       - 'serverchan:SENDKEY' （方糖免费限 5条/天）。
     只发送到用户显式给的地址，绝不内置任何 token。"""
-    targets = [t.strip() for t in str(spec or "").replace("\n", ";").split(";") if t.strip()]
+    resolved = _resolve_push_spec(spec)
+    targets = [t.strip() for t in str(resolved or "").replace("\n", ";").split(";") if t.strip()]
     if not targets:
-        return "空推送目标"
+        return "空推送目标（请传 --push 或配置本地 .push_config.json）"
     if len(targets) == 1:
         return _push_single(targets[0], title, text)
     return " | ".join(f"[{i+1}/{len(targets)}]{_push_single(t, title, text)}" for i, t in enumerate(targets))

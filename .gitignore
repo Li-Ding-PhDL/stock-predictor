@@ -66,3 +66,9 @@ data_updated/
 __pycache__/
 out.json
 out_ci_test.json
+
+# 本地推送密钥配置(严禁入库)
+.push_config.json
+.push_secret
+.env
+
