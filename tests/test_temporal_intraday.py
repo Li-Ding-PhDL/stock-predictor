@@ -980,7 +980,7 @@ def test_exchange_routing_watchlist_and_batch_scan(monkeypatch):
     for code in ("002531", "002086", "000980", "688037", "600715", "300324", "002594", "300750", "000678", "603466", "002642", "603169", "601238", "300070", "600009"):
         assert code in s.USER_WATCHLIST_CODES
     assert len(s.USER_WATCHLIST_CODES) == 63 and len(set(s.USER_WATCHLIST_CODES)) == 63
-    assert s.USER_ETF_CODES == ["588940", "159155", "158061", "159388", "520980"]
+    assert s.USER_ETF_CODES == ["159155", "520980", "159388", "158061", "588940"]
     assert s.StockDataFetcher._is_etf_code("158061") and s.StockDataFetcher._is_etf_code("520980")
 
     def _tx_line(var_prefix, name, code, price, pct):
@@ -1623,6 +1623,7 @@ def test_push_message_multichannel_and_short_history(monkeypatch):
         "disclaimer": "test",
     })
     assert "数据不足6年" in md_out and "158061 创业板算力ETF" in md_out
+    assert "5% / 10% / 50% / 70%" in md_out
 
     # Verify Markdown -> responsive HTML conversion & auto spec resolution
     html_mail = s._md_to_email_html("标题", "## 测试表\n| 代码 | 现价 |\n|---|---:|\n| **601238** | 4.35 |")

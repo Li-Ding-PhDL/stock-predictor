@@ -72,3 +72,5 @@ out_ci_test.json
 .push_secret
 .env
 
+logs/
+
