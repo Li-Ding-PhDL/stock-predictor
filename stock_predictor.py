@@ -4699,6 +4699,7 @@ def assess_risks(code: str, name: str, df: pd.DataFrame,
 
 
 _TRADE_CAL_CACHE = {"dates": None, "source": None}   # 全会话缓存 A 股交易日历，避免重复请求
+_TRADE_CAL_LOCK = __import__("threading").Lock()
 _REPORT_CAL_CACHE: Dict[str, Any] = {}               # 全会话缓存财报披露日程(按报告期整表)，批量只取一次
 _INDEX_CLOSE_CACHE: Dict[str, Any] = {}              # 全会话缓存大盘指数收盘(regime/RS/回测基准复用，避免重复请求)
 
@@ -4711,18 +4712,21 @@ def _load_trade_calendar(progress_cb: Optional[Callable[[str], None]] = None):
     log = progress_cb or (lambda m: None)
     if not HAS_AKSHARE:
         return None
-    try:
-        with _no_proxy():
-            cal = ak.tool_trade_date_hist_sina()          # 列 'trade_date'，覆盖到当年年底
-        dates = pd.to_datetime(cal["trade_date"]).sort_values().reset_index(drop=True)
-        idx = pd.DatetimeIndex(dates)
-        _TRADE_CAL_CACHE["dates"] = idx
-        _TRADE_CAL_CACHE["source"] = "akshare·tool_trade_date_hist_sina"
-        log(f"[交易日历] 已加载 A 股真实交易日历，共 {len(idx)} 个交易日(覆盖到 {idx[-1].date()})。")
-        return idx
-    except Exception as e:
-        log(f"[交易日历] 加载失败，退回工作日推算(节假日可能不准)：{e}")
-        return None
+    with _TRADE_CAL_LOCK:
+        if _TRADE_CAL_CACHE["dates"] is not None:
+            return _TRADE_CAL_CACHE["dates"]
+        try:
+            with _no_proxy():
+                cal = ak.tool_trade_date_hist_sina()          # 列 'trade_date'，覆盖到当年年底
+            dates = pd.to_datetime(cal["trade_date"]).sort_values().reset_index(drop=True)
+            idx = pd.DatetimeIndex(dates)
+            _TRADE_CAL_CACHE["dates"] = idx
+            _TRADE_CAL_CACHE["source"] = "akshare·tool_trade_date_hist_sina"
+            log(f"[交易日历] 已加载 A 股真实交易日历，共 {len(idx)} 个交易日(覆盖到 {idx[-1].date()})。")
+            return idx
+        except Exception as e:
+            log(f"[交易日历] 加载失败，退回工作日推算(节假日可能不准)：{e}")
+            return None
 
 
 def next_trading_days(last_date, n: int,
@@ -20812,25 +20816,18 @@ def _push_single(spec: str, title: str, text: str) -> str:
             from urllib.parse import urlparse, parse_qs, unquote
             if spec.startswith("qqmail:"):
                 rest = spec.split(":", 1)[1].strip()
-                if "@" in rest.split(":", 1)[0]:
-                    parts = rest.split(":", 1)
-                    sender = parts[0].strip()
-                    tail = parts[1].strip() if len(parts) > 1 else ""
-                    if "@" in tail:
-                        passwd, to_raw = tail.rsplit("@", 1)
-                        to_addrs = [x.strip() for x in to_raw.split(",") if x.strip()]
-                    else:
-                        passwd, to_addrs = tail, [sender]
+                parts = rest.split(":", 1)
+                head = parts[0].strip()
+                sender = head if "@" in head else f"{head}@qq.com"
+                tail = parts[1].strip() if len(parts) > 1 else ""
+                if "@" in tail:
+                    passwd, to_raw = tail.split("@", 1)
+                    to_addrs = [
+                        (x.strip() if "@" in x.strip() else f"{x.strip()}@qq.com")
+                        for x in to_raw.split(",") if x.strip()
+                    ]
                 else:
-                    parts = rest.split(":", 1)
-                    qq_num = parts[0].strip()
-                    sender = f"{qq_num}@qq.com"
-                    tail = parts[1].strip() if len(parts) > 1 else ""
-                    if "@" in tail:
-                        passwd, to_raw = tail.rsplit("@", 1)
-                        to_addrs = [x.strip() for x in to_raw.split(",") if x.strip()]
-                    else:
-                        passwd, to_addrs = tail, [sender]
+                    passwd, to_addrs = tail, [sender]
                 host, port = "smtp.qq.com", 465
             else:
                 u = urlparse(spec)

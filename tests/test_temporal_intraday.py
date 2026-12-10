@@ -1630,3 +1630,12 @@ def test_push_message_multichannel_and_short_history(monkeypatch):
     assert "<table>" in html_mail and "<b>601238</b>" in html_mail
     monkeypatch.setenv("STOCK_PUSH_SPEC", "bark:AUTO_TEST_KEY")
     assert s._resolve_push_spec("auto") == "bark:AUTO_TEST_KEY"
+
+    # Verify multi-recipient qqmail parsing (split on first '@', auto-append @qq.com for bare digits)
+    smtp_calls.clear()
+    res_multi = s._push_message("qqmail:2535444328:auth16@2535444328@qq.com,987654321", "群发测试", "正文")
+    assert "smtp(smtp.qq.com): OK -> 2535444328@qq.com,987654321@qq.com" in res_multi
+    assert smtp_calls == [
+        ("login", "2535444328@qq.com", "auth16"),
+        ("send", "2535444328@qq.com", ["2535444328@qq.com", "987654321@qq.com"]),
+    ]
