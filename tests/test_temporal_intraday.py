@@ -976,10 +976,10 @@ def test_exchange_routing_watchlist_and_batch_scan(monkeypatch):
     assert s.StockDataFetcher._exchange_market("002594") == ("0", "sz")
     assert s.StockDataFetcher._exchange_market("830001") == ("0", "bj")
 
-    # 补齐同花顺自选股 + 2019~2026排位<=10%低位扩池(累计113只个股 + 5只场内ETF = 118只)
-    for code in ("002531", "002086", "000980", "688037", "600715", "300324", "002594", "300750", "000678", "603466", "002642", "603169", "601238", "300070", "600009", "002007", "600038", "600155", "300144", "601966"):
+    # 补齐同花顺自选股 + 2019~2026排位<=10%低位扩池 + 20只跨行业分散(累计133只个股 + 5只场内ETF = 138只)
+    for code in ("002531", "002086", "000980", "688037", "600715", "300324", "002594", "300750", "000678", "603466", "002642", "603169", "601238", "300070", "600009", "002007", "600038", "600155", "300144", "601966", "600703", "300621", "601111", "002453"):
         assert code in s.USER_WATCHLIST_CODES
-    assert len(s.USER_WATCHLIST_CODES) == 113 and len(set(s.USER_WATCHLIST_CODES)) == 113
+    assert len(s.USER_WATCHLIST_CODES) == 133 and len(set(s.USER_WATCHLIST_CODES)) == 133
     assert s.USER_ETF_CODES == ["159155", "520980", "159388", "158061", "588940"]
     assert s.StockDataFetcher._is_etf_code("158061") and s.StockDataFetcher._is_etf_code("520980")
 
