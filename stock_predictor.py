@@ -192,7 +192,7 @@ try:
         QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QGridLayout,
         QGroupBox, QCheckBox, QRadioButton, QButtonGroup, QPushButton, QLabel,
         QLineEdit, QDateEdit, QComboBox, QTableWidget, QTableWidgetItem,
-        QTabWidget, QProgressBar, QMessageBox, QScrollArea, QSplitter, QTextEdit, QTextBrowser,
+        QTabWidget, QProgressBar, QMessageBox, QScrollArea, QSplitter, QTextEdit, QPlainTextEdit, QTextBrowser,
         QFileDialog, QDialog, QProgressDialog, QSpinBox, QDoubleSpinBox, QHeaderView, QFrame,
         QToolButton, QListWidget, QListWidgetItem, QInputDialog, QSizePolicy, QAbstractItemView
     )
@@ -8812,9 +8812,147 @@ class AutoAnalysisService:
             self._wake_event.wait(wait_sec)
 
 
+def _rs5_web_css() -> str:
+    """与 RS5 一键式科研平台一致的共享桌面/网页级 UI 样式（深蓝顶栏 + 六色板块 + 浅绿模块条 + 左侧渐变胶囊 + 白底卡片）。"""
+    return """
+  :root { --navy:#0b2340; --bg:#e8eef5; --card:#ffffff; --border:#cbd5e1; --text:#0f172a; --muted:#475569; --red:#dc2626; --green:#16a34a; }
+  * { box-sizing:border-box; }
+  body { margin:0; padding:0; background:var(--bg); color:var(--text); font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif; font-size:13px; }
+  .rs5-hdr { background:var(--navy); color:#fff; padding:8px 14px; display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; }
+  .rs5-title { font-size:16px; font-weight:800; letter-spacing:.3px; display:flex; align-items:center; gap:10px; }
+  .rs5-sub { font-size:11.5px; color:#cbd5e1; font-weight:500; }
+  .rs5-topbtns { display:flex; gap:6px; flex-wrap:wrap; align-items:center; }
+  .rs5-tb { border:none; border-radius:4px; padding:6px 11px; font-size:12px; font-weight:700; color:#fff; cursor:pointer; text-decoration:none; display:inline-flex; align-items:center; gap:4px; }
+  .rs5-secbar { background:#f8fafc; padding:6px 12px; display:grid; grid-template-columns:repeat(6, minmax(120px, 1fr)); gap:8px; border-bottom:1px solid #cbd5e1; }
+  .rs5-sec { border:none; border-radius:5px; padding:8px 6px; color:#fff; font-weight:700; font-size:12.5px; text-align:center; cursor:pointer; text-decoration:none; transition:filter .15s, transform .1s; opacity:.86; }
+  .rs5-sec:hover { filter:brightness(1.08); }
+  .rs5-sec.active { opacity:1; box-shadow:0 0 0 2px #fff, 0 0 0 4px #0f172a; transform:translateY(-1px); }
+  .rs5-modbar { background:#ffffff; padding:6px 12px; display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; border-bottom:1px solid #cbd5e1; }
+  .rs5-mods { display:flex; gap:8px; flex-wrap:wrap; flex:1; }
+  .rs5-mod { background:#59ad7d; color:#fff; border:none; border-radius:4px; padding:6px 14px; font-size:12px; font-weight:700; cursor:pointer; text-decoration:none; }
+  .rs5-mod.active { background:#1e6f50; box-shadow:inset 0 -2px 0 #fde047; }
+  .rs5-dsbadge { background:#f8fafc; border:1px solid #94a3b8; border-radius:4px; padding:4px 10px; font-size:11.5px; color:#0f172a; }
+  .rs5-crumb { background:#f1f5f9; padding:5px 14px; border-bottom:1px solid #cbd5e1; display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px; font-size:12px; }
+  .rs5-body { display:flex; gap:10px; padding:10px 12px; align-items:flex-start; max-width:1680px; margin:0 auto; }
+  .rs5-side { width:220px; flex-shrink:0; background:#f8fafc; border:1px solid #cbd5e1; border-radius:6px; padding:8px; transition:width .2s; }
+  .rs5-side.collapsed { display:none; }
+  .rs5-sgrp { text-align:center; color:#475569; font-size:11.5px; font-weight:700; margin:8px 0 5px; }
+  .rs5-sbtn { display:block; width:100%; margin:4px 0; padding:7px 8px; border-radius:5px; border:1px solid #cbd5e1; background:linear-gradient(180deg,#ffffff,#e2e8f0); color:#1e293b; font-size:12px; font-weight:600; text-align:center; cursor:pointer; text-decoration:none; }
+  .rs5-sbtn:hover { background:linear-gradient(180deg,#e0f2fe,#bae6fd); border-color:#38bdf8; }
+  .rs5-sbtn.active { background:linear-gradient(180deg,#7c3aed,#2563eb); color:#fff; border-color:#1d4ed8; }
+  .rs5-main { flex:1; min-width:0; }
+  .card { background:var(--card); border:1px solid var(--border); border-radius:6px; padding:12px 14px; margin-bottom:10px; box-shadow:0 1px 2px rgba(15,23,42,.04); }
+  .row { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; }
+  .chips { display:flex; gap:6px; overflow-x:auto; padding-bottom:4px; }
+  .chip { padding:4px 10px; border-radius:14px; background:#e2e8f0; color:#0f172a; border:1px solid #cbd5e1; font-size:12px; white-space:nowrap; cursor:pointer; font-weight:600; }
+  .chip.active { background:#2563eb; color:#fff; border-color:#1d4ed8; }
+  input, select { border-radius:5px; border:1px solid #94a3b8; background:#fff; color:#0f172a; padding:5px 8px; font-size:12px; }
+  button, a.btn { border-radius:5px; border:none; background:#2563eb; color:#fff; padding:5px 11px; font-size:12px; font-weight:600; cursor:pointer; text-decoration:none; }
+  button.sec, a.btn.sec { background:#475569; color:#fff; }
+  .price-big { font-size:26px; font-weight:800; color:#0f172a; }
+  .bar-wrap { height:14px; border-radius:7px; overflow:hidden; display:flex; background:#e2e8f0; margin:8px 0; }
+  .bar-up { background:var(--red); transition:width .3s; } .bar-dn { background:var(--green); transition:width .3s; }
+  table { width:100%; border-collapse:collapse; font-size:12px; margin-top:6px; }
+  th { background:#f1f5f9; color:#334155; font-weight:700; padding:7px 8px; border-bottom:2px solid #cbd5e1; text-align:left; }
+  td { border-bottom:1px solid #e2e8f0; padding:6px 8px; text-align:left; color:#0f172a; }
+  tr:hover td { background:#f8fafc; }
+  .muted, .mu { color:#475569; font-size:11.5px; }
+  .up { color:#dc2626; font-weight:700; } .dn { color:#16a34a; font-weight:700; }
+  .kpi-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(200px,1fr)); gap:8px; margin-top:8px; }
+  .kpi { background:#f8fafc; border:1px solid #cbd5e1; border-radius:6px; padding:8px 10px; color:#0f172a; }
+  pre { background:#0f172a; color:#e2e8f0; padding:10px; border-radius:6px; overflow-x:auto; font-size:11px; white-space:pre-wrap; }
+  [style*="background:#0f172a"], [style*="background:#0b1220"] { color:#e2e8f0 !important; }
+  @media (max-width: 900px) { .rs5-secbar { grid-template-columns:repeat(2,1fr); } .rs5-body { flex-direction:column; } .rs5-side { width:100%; } }
+"""
+
+
+def _rs5_web_header(active_sec: int, breadcrumb: str, token_qs: str = "", sidebar_html: str = "") -> str:
+    """渲染与新版 RS5 风格一致的顶部深蓝标题栏 + 六色板块条 + 浅绿模块条 + 面包屑。"""
+    n_eq = len(USER_WATCHLIST_CODES)
+    n_etf = len(USER_ETF_CODES)
+    secs = [
+        (1, "#2563eb", f"/{token_qs}", "板块一：行情看板与历史排位"),
+        (2, "#1e6f50", f"/my_rules{token_qs}", "板块二：保本体系与买卖阶梯"),
+        (3, "#9a5b25", f"/price_freq{token_qs}", "板块三：6年股价频率与中枢"),
+        (4, "#d97706", f"/desk{token_qs}", "板块四：逆向选股与纸面台"),
+        (5, "#6d28d9", f"/orderbook_eval{token_qs}", "板块五：盘口实测与避雷体检"),
+        (6, "#2d5a88", f"/price_pos{token_qs}", "板块六：排位指针与推送工具"),
+    ]
+    sec_btns = "".join(
+        f'<a class="rs5-sec {"active" if i == active_sec else ""}" style="background:{col}" href="{href}">{lbl}</a>'
+        for i, col, href, lbl in secs
+    )
+    return f"""
+<div class="rs5-hdr" id="rs5TopBar">
+  <div class="rs5-title">
+    <span>📊 一键式量化与保本交易平台 | StockPredictor RS5</span>
+    <span class="rs5-sub">自选池: {n_eq}只个股 + {n_etf}只ETF（按2019~2026排位排序）</span>
+  </div>
+  <div class="rs5-topbtns">
+    <a class="rs5-tb" style="background:#c2591b" href="/my_rules{token_qs}">🎯 每日可买与阶梯卖</a>
+    <button class="rs5-tb" style="background:#1e6f50" onclick="rs5PushNow()">📡 立即推QQ邮箱</button>
+    <a class="rs5-tb" style="background:#2563eb" href="/price_pos{token_qs}">📍 排位指针大图</a>
+    <a class="rs5-tb" style="background:#854d0e" href="/price_freq{token_qs}">📊 6年频率分布</a>
+    <a class="rs5-tb" style="background:#6d28d9" href="/my_rules{token_qs}#qaBox">💬 策略一问一答</a>
+    <button class="rs5-tb" style="background:#e2e8f0;color:#0f172a" onclick="document.getElementById('rs5Side').classList.toggle('collapsed')">◀ 收起/展开边栏</button>
+  </div>
+</div>
+<div class="rs5-secbar">{sec_btns}</div>
+<div class="rs5-modbar">
+  <div class="rs5-mods">
+    <a class="rs5-mod {"active" if active_sec == 1 else ""}" href="/{token_qs}">模块A：实时分时与盘口预测</a>
+    <a class="rs5-mod {"active" if active_sec == 2 else ""}" href="/my_rules{token_qs}">模块B：80/20保本与阶梯买卖点</a>
+    <a class="rs5-mod {"active" if active_sec in (3,4,5,6) else ""}" href="/price_pos{token_qs}">模块C：排位榜单与导出报告</a>
+  </div>
+  <div class="rs5-dsbadge">当前股票池：<b>自选{n_eq}股 + {n_etf}ETF</b> ｜ <span id="rs5PushMsg">QQ邮箱自动推: 09:30 / 12:30 / 14:35</span></div>
+</div>
+<div class="rs5-crumb">
+  <span><b>{breadcrumb}</b></span>
+  <div style="display:flex;gap:6px;flex-wrap:wrap">
+    <button style="background:#0284c7" onclick="location.reload()">🔄 刷新实时</button>
+    <a class="btn" style="background:#6d28d9" href="/my_rules{token_qs}#qaBox">❓ 策略问答</a>
+    <a class="btn" style="background:#1e6f50" href="/widget{token_qs}">📱 同花顺浮窗</a>
+  </div>
+</div>
+<script>
+async function rs5PushNow(){{
+  const el=document.getElementById('rs5PushMsg');
+  if(el) el.textContent='正在发送QQ邮箱推送...';
+  try{{
+    const q = (typeof TQ!=='undefined' ? TQ : '');
+    const r = await fetch('/api/push_now'+q, {{method:'POST',headers:{{'Content-Type':'application/json'}},body:'{{}}'}});
+    const d = await r.json();
+    if(el) el.textContent = d.ok ? ('✅ 已推: '+d.result) : ('⚠ '+(d.error||'推送未配'));
+  }}catch(e){{ if(el) el.textContent='⚠ 推送请求失败'; }}
+}}
+</script>
+<div class="rs5-body">
+  <div class="rs5-side" id="rs5Side">
+    <button class="rs5-tb" style="width:100%;justify-content:center;background:#1d4ed8;margin-bottom:6px" onclick="document.getElementById('rs5Side').classList.toggle('collapsed')">◀ 收起面板</button>
+    {sidebar_html or f'''
+    <div class="rs5-sgrp">— 主功能 —</div>
+    <a class="rs5-sbtn {"active" if active_sec==1 else ""}" href="/{token_qs}">📈 实时看盘与预测</a>
+    <a class="rs5-sbtn {"active" if active_sec==2 else ""}" href="/my_rules{token_qs}">🛡️ 每日可买与阶梯卖点</a>
+    <a class="rs5-sbtn {"active" if active_sec==6 else ""}" href="/price_pos{token_qs}">📍 2019~2026 历史排位</a>
+    <a class="rs5-sbtn {"active" if active_sec==3 else ""}" href="/price_freq{token_qs}">📊 6年股价频率分布</a>
+    <div class="rs5-sgrp">— 选股与雷达 —</div>
+    <a class="rs5-sbtn {"active" if active_sec==4 else ""}" href="/desk{token_qs}">🤖 AI 纸面交易台</a>
+    <a class="rs5-sbtn {"active" if active_sec==5 else ""}" href="/orderbook_eval{token_qs}">📏 盘口回放准确率</a>
+    <a class="rs5-sbtn" href="/my_rules{token_qs}#radarSec">📡 潜伏点火与暴跌警戒</a>
+    <div class="rs5-sgrp">— 辅助 —</div>
+    <a class="rs5-sbtn" href="/my_rules{token_qs}#qaBox">💬 策略一问一答</a>
+    <a class="rs5-sbtn" href="/widget{token_qs}">📱 同花顺浮窗模式</a>
+    '''}
+  </div>
+  <div class="rs5-main">
+"""
+
+
 def _render_mobile_app_html(token_qs: str = "") -> str:
-    """手机端全功能自动分析与看盘网页（响应式 + PWA桌面图标支持）。"""
+    """新版 RS5 风格全功能实时看盘与定量工作台网页（桌面/手机双兼容 + PWA支持）。"""
     ths_json = json.dumps(generate_ths_formula(), ensure_ascii=False)
+    css = _rs5_web_css()
+    hdr = _rs5_web_header(1, "板块一：行情看板与历史排位 &gt; 模块A：实时分时、盘口预测与全池扫雷", token_qs=token_qs)
     return f"""<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -8822,40 +8960,21 @@ def _render_mobile_app_html(token_qs: str = "") -> str:
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
-<title>A股实时预测 · 手机看盘</title>
+<title>一键式量化与保本交易平台 | StockPredictor RS5</title>
 <style>
-  :root {{ --red:#d63031; --green:#00b894; --bg:#0f172a; --card:#1e293b; --text:#f1f5f9; --muted:#94a3b8; }}
-  * {{ box-sizing:border-box; }}
-  body {{ margin:0; padding:10px; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; background:var(--bg); color:var(--text); font-size:14px; }}
-  .card {{ background:var(--card); border-radius:12px; padding:12px; margin-bottom:10px; border:1px solid #334155; }}
-  .row {{ display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; }}
-  .chips {{ display:flex; gap:6px; overflow-x:auto; padding-bottom:4px; }}
-  .chip {{ padding:5px 10px; border-radius:16px; background:#334155; color:var(--text); border:none; font-size:13px; white-space:nowrap; cursor:pointer; }}
-  .chip.active {{ background:#2563eb; font-weight:700; }}
-  input, select, button {{ border-radius:8px; border:1px solid #475569; background:#0f172a; color:var(--text); padding:7px 10px; font-size:13px; }}
-  button {{ background:#2563eb; border:none; font-weight:600; cursor:pointer; }}
-  button.sec {{ background:#334155; }}
-  .price-big {{ font-size:28px; font-weight:800; }}
-  .bar-wrap {{ height:14px; border-radius:8px; overflow:hidden; display:flex; background:#334155; margin:8px 0; }}
-  .bar-up {{ background:var(--red); transition:width .3s; }}
-  .bar-dn {{ background:var(--green); transition:width .3s; }}
-  table {{ width:100%; border-collapse:collapse; font-size:12px; margin-top:6px; }}
-  th, td {{ border-bottom:1px solid #334155; padding:5px 4px; text-align:left; }}
-  th {{ color:var(--muted); }}
-  .muted {{ color:var(--muted); font-size:12px; }}
-  .up {{ color:#ff6b6b; }} .dn {{ color:#2ecc71; }}
-  pre {{ background:#020617; padding:10px; border-radius:8px; overflow-x:auto; font-size:11px; white-space:pre-wrap; }}
+{css}
 </style>
 </head>
 <body>
+{hdr}
   <div class="card">
     <div id="idxBar" style="display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin-bottom:8px"></div>
     <div class="row">
-      <b>📈 A股场内实时预测</b>
+      <b>📈 A股场内实时预测（RS5 主工作台）</b>
       <span id="statusBadge" class="muted">自动运行中...</span>
     </div>
     <div class="row" style="margin-top:8px">
-      <input id="codeInput" placeholder="输入6位代码如600519" maxlength="6" style="width:140px">
+      <input id="codeInput" placeholder="输入6位代码如600519" maxlength="6" style="width:150px">
       <button onclick="switchCode()">盯盘</button>
       <select id="barSel" onchange="changeBar()">
         <option value="5:3">5分钟·15m预测</option>
@@ -8865,17 +8984,13 @@ def _render_mobile_app_html(token_qs: str = "") -> str:
       </select>
       <button id="pauseBtn" class="sec" onclick="togglePause()">暂停轮询</button>
       <button class="sec" onclick="forceRefresh()">立即刷新</button>
-      <a href="/widget{token_qs}" style="color:#60a5fa;font-size:12px;text-decoration:none">同花顺浮窗↗</a>
-      <a href="/price_pos{token_qs}" style="color:#f59e0b;font-size:12px;text-decoration:none">2019~2026排位指针↗</a>
-      <a href="/price_freq{token_qs}" style="color:#34d399;font-size:12px;text-decoration:none">6年股价频率表↗</a>
-      <a href="/desk{token_qs}" style="color:#c084fc;font-size:12px;text-decoration:none">AI纸面交易台↗</a>
-      <a href="/my_rules{token_qs}" style="color:#f472b6;font-size:12px;text-decoration:none;font-weight:700">🛡️保本交易体系/可买清单↗</a>
-      <a href="/orderbook_eval{token_qs}" style="color:#38bdf8;font-size:12px;text-decoration:none">盘口回放准确率↗</a>
     </div>
-    <div style="margin-top:8px;padding:7px 10px;background:#0b1220;border:1px solid #1e3a8a;border-radius:8px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;font-size:12px">
-      <span>🛡️ <b>保本优先·盈利为辅体系</b>：<span style="color:#93c5fd">80%核心(&lt;10%跌≥5%)</span> + <span style="color:#fbbf24">20%卫星(10~50%跌≥3%,大盘MA20开关)</span> ｜ 前5天仅守-12% · +6%卖半推+0.4%保本 · 季达+10%收手</span>
-      <a href="/my_rules{token_qs}#qaBox" style="background:#7c3aed;color:#fff;padding:4px 10px;border-radius:6px;text-decoration:none;font-weight:700">💬策略问答↗</a>
-      <a href="/my_rules{token_qs}" style="background:#059669;color:#fff;padding:4px 10px;border-radius:6px;text-decoration:none;font-weight:700">打开总控台↗</a>
+    <div style="margin-top:8px;padding:7px 10px;background:#f0fdf4;border:1px solid #86efac;border-radius:6px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;font-size:12px">
+      <span>🛡️ <b>保本优先·盈利为辅体系</b>：<b style="color:#1d4ed8">80%核心(&lt;10%跌≥5%)</b> + <b style="color:#b45309">20%卫星(10~50%跌≥3%,大盘MA20开关)</b> ｜ 阶梯卖：+6%卖半保本 / +12%再减 / 追踪跑</span>
+      <div style="display:flex;gap:6px">
+        <a href="/my_rules{token_qs}#qaBox" class="btn" style="background:#6d28d9">💬策略问答↗</a>
+        <a href="/my_rules{token_qs}" class="btn" style="background:#1e6f50">打开阶梯买卖总控台↗</a>
+      </div>
     </div>
     <div id="chips" class="chips" style="margin-top:8px"></div>
   </div>
@@ -9621,6 +9736,7 @@ function pickSel() {{
 tick();
 setInterval(tick, 3000);
 </script>
+</div></div>
 </body>
 </html>"""
 
@@ -9841,6 +9957,16 @@ class MobileWebServer:
                         )
                         self._send(200, "application/json; charset=utf-8",
                                    json.dumps(qa_res, ensure_ascii=False).encode("utf-8"))
+                    elif parsed.path == "/api/push_now":
+                        rep_p = evaluate_my_trading_rules(codes=list(parent.service.codes), use_live=True)
+                        md_p = format_my_rules_markdown(rep_p)
+                        p_res = _push_message(
+                            str(payload.get("spec") or "auto"),
+                            f"每日可买清单 {rep_p['as_of']} · 可买{len(rep_p['buy_now'])}只 / <10%候补{len(rep_p['watch_lt10'])}只",
+                            md_p,
+                        )
+                        self._send(200, "application/json; charset=utf-8",
+                                   json.dumps({"ok": "OK" in p_res or "200" in p_res, "result": p_res}, ensure_ascii=False).encode("utf-8"))
                     elif parsed.path == "/api/daily_analyze":
                         code = str(payload.get("code") or parent.service.active_code).strip()
                         if payload.get("sync"):
@@ -12153,26 +12279,91 @@ if HAS_PYSIDE6:
             box.exec()
 
         # ---- 9.2.1 整体布局搭建 ----
+        def _toggle_config_panel(self):
+            vis = not self.config_scroll.isVisible()
+            self.config_scroll.setVisible(vis)
+            if hasattr(self, "toggle_cfg_btn"):
+                self.toggle_cfg_btn.setText("◀ 收起配置面板" if vis else "▶ 展开配置面板")
+
+        def _push_qq_from_toolbar(self):
+            self.statusBar().showMessage("📡 正在发送今日可买与阶梯止盈清单到 QQ 邮箱...", 8000)
+            def _worker():
+                try:
+                    rep = evaluate_my_trading_rules(use_live=True)
+                    md = format_my_rules_markdown(rep)
+                    title = f"每日可买清单 {rep['as_of']} · 可买{len(rep['buy_now'])}只 / <10%候补{len(rep['watch_lt10'])}只"
+                    res = _push_message("auto", title, md)
+                    QTimer.singleShot(0, lambda m=res: self.statusBar().showMessage(f"📡 推送完成: {m}", 10000))
+                except Exception as exc:
+                    QTimer.singleShot(0, lambda m=str(exc): self.statusBar().showMessage(f"⚠ 推送失败: {m}", 10000))
+            threading.Thread(target=_worker, daemon=True).start()
+
         def _build_ui(self):
             central = QWidget()
+            central.setObjectName("rs5Central")
+            central.setStyleSheet("""
+                #rs5Central { background:#e8eef5; color:#0f172a; }
+                QGroupBox { background:#ffffff; border:1px solid #cbd5e1; border-radius:6px; margin-top:10px; padding-top:10px; font-weight:700; color:#1e293b; }
+                QGroupBox::title { subcontrol-origin:margin; left:10px; padding:0 5px; background:#ffffff; }
+                QTableWidget { background:#ffffff; gridline-color:#e2e8f0; border:1px solid #cbd5e1; border-radius:4px; }
+                QHeaderView::section { background:#f1f5f9; color:#334155; font-weight:700; padding:5px; border:1px solid #cbd5e1; }
+                QTextEdit, QTextBrowser { background:#ffffff; border:1px solid #cbd5e1; border-radius:4px; }
+                QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QDateEdit { background:#ffffff; border:1px solid #94a3b8; border-radius:4px; padding:3px 6px; }
+                QTabWidget::pane { background:#ffffff; border:1px solid #cbd5e1; border-radius:6px; }
+            """)
             self.setCentralWidget(central)
             outer = QVBoxLayout(central)
+            outer.setContentsMargins(0, 0, 0, 4)
+            outer.setSpacing(0)
 
-            # 顶部：常驻醒目合规红线条（始终可见）
-            bar = QLabel("⚠️ 仅供学术研究，不构成任何投资建议 ｜ 请自用·勿高频抓取·勿无牌荐股或售卖数据 ｜ "
-                         "据此交易风险自负")
-            bar.setStyleSheet("background:#c0392b; color:white; font-weight:bold; padding:5px;")
-            bar.setAlignment(Qt.AlignCenter)
-            bar.setWordWrap(True)          # 允许换行，否则长单行会把窗口最小宽度顶得很大(窄屏放不下)
-            outer.addWidget(bar)
+            # 顶部 RS5 深蓝主标题栏（一键快捷工具栏 + 股票池状态 + 收起配置）
+            hdr = QWidget()
+            hdr.setStyleSheet("background:#0b2340; color:#ffffff;")
+            hdr_lay = QHBoxLayout(hdr)
+            hdr_lay.setContentsMargins(12, 8, 12, 8)
+            hdr_lay.setSpacing(8)
+            title_col = QVBoxLayout()
+            title_col.setSpacing(2)
+            t_lbl = QLabel("📊 一键式量化与保本交易平台 | StockPredictor RS5")
+            t_lbl.setStyleSheet("font-size:16px; font-weight:800; color:#ffffff;")
+            s_lbl = QLabel(f"自选池: {len(USER_WATCHLIST_CODES)}只个股 + {len(USER_ETF_CODES)}只ETF（2019~2026排位排序 · QQ邮箱自动推 09:30 / 12:30 / 14:35）")
+            s_lbl.setStyleSheet("font-size:11px; color:#cbd5e1;")
+            title_col.addWidget(t_lbl)
+            title_col.addWidget(s_lbl)
+            hdr_lay.addLayout(title_col, stretch=1)
+
+            def _mk_top_btn(txt, bg, slot, fg="#ffffff"):
+                b = QPushButton(txt)
+                b.setCursor(Qt.PointingHandCursor)
+                b.setStyleSheet(
+                    f"QPushButton{{background:{bg}; color:{fg}; font-weight:700; padding:6px 11px; "
+                    "border:none; border-radius:4px; font-size:12px;}}"
+                    "QPushButton:hover{opacity:0.9;}"
+                )
+                b.clicked.connect(slot)
+                return b
+
+            hdr_lay.addWidget(_mk_top_btn("🎯 每日可买与阶梯卖", "#c2591b", lambda: self._select_tab_by_name("🛡️保本交易体系")))
+            hdr_lay.addWidget(_mk_top_btn("📡 立即推QQ邮箱", "#1e6f50", self._push_qq_from_toolbar))
+            self.dataset_btn = _mk_top_btn("📊 查看数据集", "#2563eb", self._open_dataset_viewer)
+            self.dataset_btn.setToolTip("查看模型真正吃进去的『多期限×多目标』训练数据集（灰=标识 / 蓝=输入X / 绿=输出Y）")
+            hdr_lay.addWidget(self.dataset_btn)
+            hdr_lay.addWidget(_mk_top_btn("📍 排位指针", "#854d0e", lambda: self._select_tab_by_name("6年股价频率")))
+            self.toggle_cfg_btn = _mk_top_btn("◀ 收起配置面板", "#e2e8f0", self._toggle_config_panel, fg="#0f172a")
+            hdr_lay.addWidget(self.toggle_cfg_btn)
+            outer.addWidget(hdr)
 
             content = QWidget()
             main_layout = QHBoxLayout(content)
+            main_layout.setContentsMargins(8, 6, 8, 6)
+            main_layout.setSpacing(8)
             outer.addWidget(content, stretch=1)
 
-            # 左：配置区（滚动，防止算法太多超出屏幕）。宽度可缩(300~560)而非锁死，允许窗口横向缩小
+            # 左：配置区（滚动，防止算法太多超出屏幕）。宽度可缩(280~520)而非锁死，允许窗口横向缩小或一键收起
             scroll = QScrollArea(); scroll.setWidgetResizable(True)
-            scroll.setMinimumWidth(300); scroll.setMaximumWidth(560)
+            scroll.setMinimumWidth(280); scroll.setMaximumWidth(520)
+            scroll.setStyleSheet("QScrollArea{background:#f8fafc; border:1px solid #cbd5e1; border-radius:6px;}")
+            self.config_scroll = scroll
             config_panel = QWidget()
             config_layout = QVBoxLayout(config_panel)
             config_layout.addWidget(self._build_data_group())
@@ -12186,7 +12377,6 @@ if HAS_PYSIDE6:
             scroll.setWidget(config_panel)
             main_layout.addWidget(scroll)
             # 修复：下拉框/日期/数字框会吃掉滚轮事件，导致左侧配置区鼠标停在这些控件上方时无法下滑
-            # (只能拖极窄滚动条或把窗口最大化硬凑)，见 _ScrollWheelRedirector。
             self._config_wheel_filter = _ScrollWheelRedirector(scroll, self)
             for wheel_widget_type in (QComboBox, QDateEdit, QSpinBox, QDoubleSpinBox):
                 for w in config_panel.findChildren(wheel_widget_type):
@@ -12271,16 +12461,23 @@ if HAS_PYSIDE6:
             self.tabs.addTab(self._build_paper_trade_tab(), "模拟交易")
             self.tabs.addTab(self._build_board_tab(), "板块行情")
 
-            # 按功能把散乱的标签页归并为「板块」二级导航：先选板块，再选板块内的具体页面
+            # 按功能把全部标签页归并为与 RS5 一致的「六大色彩板块」+ 绿色子模块导航条
             self._tab_categories = [
-                ("🏠 开始", ["开始"]),
-                ("行情板块", ["行情K线图", "板块行情"]),
-                ("预测板块", ["预测结果对比图", "未来预测图", "策略回测"]),
-                ("机器学习板块", ["机器学习内部", "全局模型(多期限)"]),
-                ("精度评估板块", ["指标结果表格", "预测跟踪", "综合报告"]),
-                ("实盘操作板块", ["🛡️保本交易体系", "6年股价频率", "实时监控", "尾盘选股", "监管披露观察", "模拟交易", "批量扫描", "自选股票", "强化学习交易", "投资流派视角", "组合与仓位", "异动避雷", "价值周期体检", "暴跌抄反弹"]),
-                ("日志板块", ["运行日志", "操作日志"]),
+                ("板块一：开始与行情监控", ["开始", "行情K线图", "板块行情", "实时监控"]),
+                ("板块二：保本体系与选股", ["🛡️保本交易体系", "6年股价频率", "自选股票", "尾盘选股", "暴跌抄反弹", "批量扫描"]),
+                ("板块三：趋势预测与回测", ["预测结果对比图", "未来预测图", "策略回测", "模拟交易"]),
+                ("板块四：量化模型与强化", ["机器学习内部", "全局模型(多期限)", "强化学习交易", "投资流派视角"]),
+                ("板块五：精度评估与避雷", ["指标结果表格", "预测跟踪", "综合报告", "异动避雷", "价值周期体检", "组合与仓位", "监管披露观察"]),
+                ("板块六：报告与系统日志", ["运行日志", "操作日志"]),
             ]
+            self._rs5_cat_colors = {
+                "板块一：开始与行情监控": "#2563eb",
+                "板块二：保本体系与选股": "#1e6f50",
+                "板块三：趋势预测与回测": "#9a5b25",
+                "板块四：量化模型与强化": "#d97706",
+                "板块五：精度评估与避雷": "#6d28d9",
+                "板块六：报告与系统日志": "#2d5a88",
+            }
             self._tab_name_to_index = {self.tabs.tabText(i): i for i in range(self.tabs.count())}
             self._tab_name_to_category = {
                 name: cat for cat, names in self._tab_categories for name in names
@@ -12289,17 +12486,14 @@ if HAS_PYSIDE6:
             self._subtab_btns = {}
 
             nav = self._build_tab_nav()
-            self.tabs.tabBar().hide()          # 原生标签条隐藏，改用上方的板块导航
+            self.tabs.tabBar().hide()          # 原生标签条隐藏，改用上方的 RS5 六色板块导航
             self.tabs.currentChanged.connect(self._on_tab_changed)
 
             right_panel = QWidget()
             right_layout = QVBoxLayout(right_panel)
             right_layout.setContentsMargins(0, 0, 0, 0)
+            right_layout.setSpacing(4)
             right_layout.addWidget(nav)
-            # 标签页直接放进布局(不再套 QScrollArea)：之前套滚动区是为了修"窗口过大/缩不小"，但那会让
-            # matplotlib 画布保持大尺寸被裁切(K线只露一角)。真正的病根是 QTabWidget 按"最大页"算最小尺寸、
-            # 而画布默认按 figsize×DPI 报一个很大的最小尺寸把窗口撑大。改为直接给每个画布设很小的最小尺寸 +
-            # Expanding 策略(见下)，标签页的最小尺寸随之变小、窗口就能缩小，同时画布随面板自适应铺满、不被裁。
             right_layout.addWidget(self.tabs, stretch=1)
             main_layout.addWidget(right_panel, stretch=1)
 
@@ -12369,46 +12563,65 @@ if HAS_PYSIDE6:
             scroll.setWidget(panel)
             return scroll
 
-        # ---- 9.2.1a 板块导航（板块按钮 + 板块内子标签按钮） ----
+        # ---- 9.2.1a RS5 六大色彩板块导航（板块按钮 + 浅绿子模块条 + 面包屑） ----
         def _build_tab_nav(self):
             nav = QWidget()
+            nav.setStyleSheet("background:#f8fafc; border:1px solid #cbd5e1; border-radius:6px;")
             nav_layout = QVBoxLayout(nav)
-            nav_layout.setContentsMargins(0, 0, 0, 4)
-            nav_layout.setSpacing(4)
+            nav_layout.setContentsMargins(8, 6, 8, 6)
+            nav_layout.setSpacing(5)
 
             cat_row = QHBoxLayout()
+            cat_row.setSpacing(6)
             for cat_name, _ in self._tab_categories:
+                col = self._rs5_cat_colors.get(cat_name, "#2563eb")
                 btn = QPushButton(cat_name)
                 btn.setCheckable(True)
+                btn.setCursor(Qt.PointingHandCursor)
                 btn.setStyleSheet(
-                    "QPushButton{font-weight:bold; padding:6px 16px; border:1px solid #999; border-radius:4px;}"
-                    "QPushButton:checked{background:#2c6fbb; color:white; border-color:#2c6fbb;}"
+                    f"QPushButton{{background:{col}; color:#ffffff; font-weight:700; padding:7px 10px; "
+                    "border:2px solid transparent; border-radius:5px; font-size:12px; opacity:0.88;}}"
+                    f"QPushButton:hover{{background:{col}; border-color:#93c5fd;}}"
+                    f"QPushButton:checked{{background:{col}; border:2px solid #0f172a;}}"
                 )
                 btn.clicked.connect(lambda checked, c=cat_name: self._on_category_clicked(c))
-                cat_row.addWidget(btn)
+                cat_row.addWidget(btn, stretch=1)
                 self._category_btns[cat_name] = btn
-            cat_row.addStretch()
-            # 右上角常驻「数据集」按钮：任何板块下都能一键看『模型真正吃进去的数据集』(标识/输入X/输出Y)
-            self.dataset_btn = QPushButton("📊 数据集")
-            self.dataset_btn.setToolTip("查看模型真正吃进去的『多期限×多目标』训练数据集（灰=标识 / 蓝=输入X / 绿=输出Y）")
-            self.dataset_btn.setStyleSheet(
-                "QPushButton{font-weight:bold; padding:6px 16px; border:1px solid #1a7f37; border-radius:4px; color:#1a7f37;}"
-                "QPushButton:hover{background:#e6f4ea;}")
-            self.dataset_btn.clicked.connect(self._open_dataset_viewer)
-            cat_row.addWidget(self.dataset_btn)
             nav_layout.addLayout(cat_row)
 
-            self.sub_row_widget = QWidget()
-            self.sub_row_layout = QHBoxLayout(self.sub_row_widget)
-            self.sub_row_layout.setContentsMargins(16, 2, 0, 2)
-            nav_layout.addWidget(self.sub_row_widget)
+            # Row 3: 绿色子模块胶囊条 + 右侧股票池状态卡片
+            mod_bar = QWidget()
+            mod_bar.setStyleSheet("background:#ffffff; border:1px solid #cbd5e1; border-radius:4px;")
+            mod_lay = QHBoxLayout(mod_bar)
+            mod_lay.setContentsMargins(6, 4, 6, 4)
+            mod_lay.setSpacing(6)
 
-            line = QFrame(); line.setFrameShape(QFrame.HLine); line.setFrameShadow(QFrame.Sunken)
-            nav_layout.addWidget(line)
+            self.sub_row_widget = QWidget()
+            self.sub_row_widget.setStyleSheet("border:none; background:transparent;")
+            self.sub_row_layout = QHBoxLayout(self.sub_row_widget)
+            self.sub_row_layout.setContentsMargins(0, 0, 0, 0)
+            self.sub_row_layout.setSpacing(6)
+            mod_lay.addWidget(self.sub_row_widget, stretch=1)
+
+            ds_lbl = QLabel(f"当前池: {len(USER_WATCHLIST_CODES)}股+{len(USER_ETF_CODES)}ETF")
+            ds_lbl.setStyleSheet("background:#f1f5f9; border:1px solid #94a3b8; border-radius:4px; padding:4px 8px; font-weight:700; color:#0f172a; font-size:11.5px;")
+            mod_lay.addWidget(ds_lbl)
+            nav_layout.addWidget(mod_bar)
+
+            # Row 4: 面包屑导航 + 合规红线提示
+            crumb_row = QHBoxLayout()
+            crumb_row.setContentsMargins(2, 0, 2, 0)
+            self.rs5_crumb_lbl = QLabel("板块一：开始与行情监控 > 开始")
+            self.rs5_crumb_lbl.setStyleSheet("font-weight:700; color:#0f172a; font-size:12px; border:none;")
+            crumb_row.addWidget(self.rs5_crumb_lbl, stretch=1)
+            warn_lbl = QLabel("⚠️ 仅供学术研究 · 非投资建议 · 据此交易风险自负")
+            warn_lbl.setStyleSheet("color:#b91c1c; font-weight:700; font-size:11.5px; border:none;")
+            crumb_row.addWidget(warn_lbl)
+            nav_layout.addLayout(crumb_row)
             return nav
 
         def _on_category_clicked(self, cat_name):
-            """点击板块按钮：高亮该板块，并在下方展开该板块内的子页面按钮。"""
+            """点击板块按钮：高亮该板块，并在绿色子模块条中展开该板块内的子页面按钮。"""
             for name, btn in self._category_btns.items():
                 btn.setChecked(name == cat_name)
 
@@ -12423,8 +12636,12 @@ if HAS_PYSIDE6:
             for tname in tab_names:
                 btn = QPushButton(tname)
                 btn.setCheckable(True)
+                btn.setCursor(Qt.PointingHandCursor)
                 btn.setStyleSheet(
-                    "QPushButton{padding:4px 10px;} QPushButton:checked{background:#5ba3e0; color:white;}"
+                    "QPushButton{background:#59ad7d; color:#ffffff; font-weight:700; padding:5px 11px; "
+                    "border:none; border-radius:4px; font-size:12px;}"
+                    "QPushButton:hover{background:#3e8e62;}"
+                    "QPushButton:checked{background:#1e6f50; border-bottom:2px solid #fde047;}"
                 )
                 btn.clicked.connect(lambda checked, t=tname: self._select_tab_by_name(t))
                 self.sub_row_layout.addWidget(btn)
@@ -12434,6 +12651,8 @@ if HAS_PYSIDE6:
             current_name = self.tabs.tabText(self.tabs.currentIndex())
             if current_name in tab_names:
                 self._subtab_btns[current_name].setChecked(True)
+                if hasattr(self, "rs5_crumb_lbl"):
+                    self.rs5_crumb_lbl.setText(f"{cat_name}  >  {current_name}")
             else:
                 self._select_tab_by_name(tab_names[0])
 
@@ -12441,6 +12660,9 @@ if HAS_PYSIDE6:
             idx = self._tab_name_to_index.get(name)
             if idx is not None:
                 self.tabs.setCurrentIndex(idx)
+                cat = self._tab_name_to_category.get(name, "")
+                if hasattr(self, "rs5_crumb_lbl") and cat:
+                    self.rs5_crumb_lbl.setText(f"{cat}  >  {name}")
 
         def _open_dataset_viewer(self):
             """右上角『数据集』按钮：任何板块下都能看『模型真正吃进去的多期限×多目标数据集』。
@@ -12534,6 +12756,8 @@ if HAS_PYSIDE6:
                     else:
                         for n, btn in self._subtab_btns.items():
                             btn.setChecked(n == name)
+                    if hasattr(self, "rs5_crumb_lbl"):
+                        self.rs5_crumb_lbl.setText(f"{cat}  >  {name}")
                 if name == "预测跟踪":
                     self._auto_select_best_da(notify=False)
                 elif name == "6年股价频率":
@@ -19128,15 +19352,22 @@ GLOBAL_SUBSET_CODES: List[str] = [
 POOL_FEATURE_ALGOS: List[str] = ["SVR", "GPR", "Lasso", "PLSR", "ELM"]
 # 用户的同花顺自选股(个股，不含 ETF/指数)——供"我的自选"一键打分/排序。想改就改这里。
 USER_WATCHLIST_CODES: List[str] = [
-    # 按 2019~2026 历史排位从低到高排序（63只个股）
-    "601238", "300070", "603567", "300294", "600217", "300482", "300463", "002572",
-    "000802", "600138", "601366", "600332", "603589", "002180", "603866", "600655",
-    "600663", "002743", "600597", "600048", "600207", "001979", "002377", "600009",
-    "000980", "000523", "002531", "002218", "600833", "002909", "000950", "000560",
-    "002088", "002045", "601678", "002746", "002594", "600715", "300750", "603169",
-    "002692", "002437", "002520", "002651", "002560", "002593", "600611", "601218",
-    "000981", "002031", "002418", "002354", "601212", "000908", "002131", "600103",
-    "300324", "600664", "688037", "603466", "000678", "002086", "002642",
+    # 按 2019~2026 历史排位从低到高排序（113只个股：原41 + 002642/603169 + 前20只 + 新增50只<=10%低位股）
+    "601238", "002007", "000403", "600155", "300601", "300294", "600038", "300070",
+    "600917", "300616", "603567", "603712", "002221", "600248", "300422", "300168",
+    "600217", "300451", "000723", "000401", "002672", "000789", "600303", "300110",
+    "002302", "600655", "002573", "600588", "300365", "000800", "300510", "603717",
+    "600116", "002572", "300482", "600903", "300513", "000050", "600876", "300653",
+    "600657", "300732", "603168", "600138", "600859", "002410", "002234", "600720",
+    "000802", "601366", "300463", "002022", "002120", "000712", "600332", "002180",
+    "002252", "000002", "601990", "603589", "002127", "002743", "300381", "601966",
+    "002385", "600663", "300144", "603866", "600597", "600048", "600207", "000980",
+    "002377", "001979", "600009", "000523", "002218", "002531", "002045", "600833",
+    "002909", "000950", "000560", "002088", "601678", "002594", "603169", "600715",
+    "002651", "002692", "300750", "002437", "002746", "002560", "002593", "002520",
+    "600611", "601218", "002418", "000981", "300324", "002031", "601212", "002131",
+    "000908", "002354", "600103", "600664", "688037", "603466", "000678", "002086",
+    "002642",
 ]
 # 用户同花顺自选里的场内 ETF（按排位从低到高；全部5只ETF均不足6年）
 USER_ETF_CODES: List[str] = ["159155", "520980", "159388", "158061", "588940"]
@@ -21693,15 +21924,41 @@ def format_price_pos_markdown(rep: Dict[str, Any]) -> str:
 
     lines.extend([
         "",
-        f"### 📋 全部自选 {sy}~2026 排位完整榜单（从低到高）",
-        "| 排名 | 代码/名称 | 现价 | 排位% | 分档 | 第k/N天 | 区间% | 最低~最高 |",
-        "|---|---|---|---|---|---|---|---|",
+        f"### 📋 全部自选 {sy}~2026 排位完整榜单（从低到高 · 含买卖阶梯参考）",
+        "| 排名 | 代码/名称 | 现价 | 排位% | 第k/N天 | 最低~最高 | 低于何时买(整手) | 高于何时阶梯卖(卖多少) | 低于何时止损卖 |",
+        "|---|---|---|---|---|---|---|---|---|",
     ])
     sorted_rows = sorted(rows, key=lambda x: (float(x.get("rank_pct", 0.0)), float(x.get("range_pct", 0.0))))
     for idx, r in enumerate(sorted_rows, 1):
+        px = float(r.get("current_price") or 0.0)
+        rp = float(r.get("rank_pct") or 50.0)
+        pct_v = r.get("pct_chg")
+        prev_c = px / (1.0 + float(pct_v) / 100.0) if (pct_v is not None and (1.0 + float(pct_v) / 100.0) > 0) else px
+        dec = 3 if StockDataFetcher._is_etf_code(r["code"]) else 2
+        if StockDataFetcher._is_etf_code(r["code"]):
+            buy_s = f"≤{round(px*0.97, dec)}逢低配(限¥1500~2500)"
+            sell_hi_s = f"≥{round(px*1.05, dec)}(+5%可抛半) / ≥{round(px*1.10, dec)}(+10%全抛)"
+            sell_lo_s = f"<{round(px*0.85, dec)}(-15%止损)"
+        elif rp < 10.0:
+            trig5 = round(prev_c * 0.95, 2)
+            ld = _build_daily_trade_ladder(trig5, max(100, round(10000.0 / max(1e-6, trig5 * 100.0)) * 100))
+            buy_s = f"≤**{trig5}**买{ld['shares']}股"
+            sell_hi_s = ld["sell_high_short"]
+            sell_lo_s = ld["sell_low_short"]
+        elif rp < 50.0:
+            trig3 = round(prev_c * 0.97, 2)
+            ld = _build_daily_trade_ladder(trig3, max(100, round(10000.0 / max(1e-6, trig3 * 100.0)) * 100))
+            buy_s = f"卫星≤{trig3}买{ld['shares']}股(需>MA20)"
+            sell_hi_s = ld["sell_high_short"]
+            sell_lo_s = ld["sell_low_short"]
+        else:
+            ld = _build_daily_trade_ladder(px, max(100, round(10000.0 / max(1e-6, px * 100.0)) * 100))
+            buy_s = "观望不买(待回<10%再看)"
+            sell_hi_s = f"若持有:≥{ld['tp1_price']}(+6%)卖半 / ≥{ld['tp2_price']}(+12%)再减"
+            sell_lo_s = f"若持有:<{round(px*0.93,2)}(-7%)或破MA10全卖"
         lines.append(
             f"| #{idx} | {r['code']} {r['name']} | {r['current_price']} | **{r['rank_pct']:.1f}%** | "
-            f"{r.get('bucket', '')} | {r['rank_day']}/{r['n_days']} | {r['range_pct']:.1f}% | {r['min_price']}~{r['max_price']} |"
+            f"{r['rank_day']}/{r['n_days']} | {r['min_price']}~{r['max_price']} | {buy_s} | {sell_hi_s} | {sell_lo_s} |"
         )
 
     short_rows = [r for r in rows if r.get("short_history_note")]
@@ -23205,6 +23462,38 @@ def compute_scaled_exit_plan(buy_price: float, total_shares: int, cur_price: Opt
     }
 
 
+def _build_daily_trade_ladder(entry_price: float, shares: int, atr14: Optional[float] = None) -> Dict[str, Any]:
+    """生成 A股100股整手「高于何时按阶梯卖多少 + 低于何时止损全卖」精确指令，供每日推送直接执行。"""
+    ep = max(0.01, float(entry_price))
+    sh = max(100, int(round(max(100, int(shares)) / 100.0)) * 100)
+    dec = 3 if ep < 2.0 else 2
+    s1 = max(100, (sh // 200) * 100) if sh >= 200 else sh
+    rem1 = max(0, sh - s1)
+    s2 = max(100, (rem1 // 200) * 100) if rem1 >= 200 else rem1
+    s3 = max(0, rem1 - s2)
+    tp1 = round(ep * 1.06, dec)
+    tp2 = round(ep * 1.12, dec)
+    tp3 = round(ep * 1.18, dec)
+    be_stop = round(ep * 1.004, dec)
+    stop12 = round(ep * 0.88, dec)
+    atr_v = float(atr14) if (atr14 is not None and atr14 > 0) else (ep * 0.032)
+    stop_atr = round(max(0.01, ep - 2.5 * atr_v), dec)
+    hi_short = f"≥{tp1}(+6%)卖{s1}股"
+    if s2 > 0:
+        hi_short += f" → ≥{tp2}(+12%)卖{s2}股"
+    if s3 > 0:
+        hi_short += f" → ≥{tp3}(+18%)或回撤7%清{s3}股"
+    lo_short = f"5天内<{stop12}(-12%)全卖{sh}股 ｜ 5天后<{stop_atr}全卖 ｜ 过+6%后<{be_stop}清{rem1 if rem1>0 else sh}股"
+    return {
+        "entry_price": round(ep, dec), "shares": sh,
+        "tp1_price": tp1, "sell1_shares": s1,
+        "tp2_price": tp2, "sell2_shares": s2,
+        "tp3_price": tp3, "sell3_shares": s3,
+        "be_stop_price": be_stop, "stop12_price": stop12, "stop_atr_price": stop_atr,
+        "sell_high_short": hi_short, "sell_low_short": lo_short,
+    }
+
+
 def evaluate_my_trading_rules(codes: Optional[List[str]] = None, start: str = "20190101",
                               use_live: bool = True, include_market_guard: bool = True) -> Dict[str, Any]:
     """统一『保本优先 · 盈利为辅』每日交易体系扫描引擎：
@@ -23363,6 +23652,8 @@ def evaluate_my_trading_rules(codes: Optional[List[str]] = None, start: str = "2
             amt_trig = round(shares_trig * trig_px, 2)
             stop_atr_trig = round(max(0.01, trig_px - 2.5 * atr14), 2)
             stop_cat_trig = round(trig_px * 0.88, 2)
+            lad_now = _build_daily_trade_ladder(px, shares_now, atr14=atr14)
+            lad_trig = _build_daily_trade_ladder(trig_px, shares_trig, atr14=atr14)
             item = {
                 "code": c, "name": r["name"], "role": "core",
                 "current_price": px, "pct_chg": pct, "rank_pct": rp,
@@ -23377,6 +23668,7 @@ def evaluate_my_trading_rules(codes: Optional[List[str]] = None, start: str = "2
                 "stop_atr_trig": stop_atr_trig, "stop_atr_at_trig": stop_atr_trig, "stop_cat_at_trig": stop_cat_trig,
                 "tp_ref_price": round(px * 1.15, 2),
                 "shares_at_trig": shares_trig, "est_amt_at_trig": amt_trig,
+                "ladder_now": lad_now, "ladder_trig": lad_trig,
                 "is_st": is_st, "lottery_bad": lottery_bad, "low_liq": low_liq,
                 "stabilized_up": stabilized_up,
                 "st_warn": " ｜ ".join(warn_tags),
@@ -23391,6 +23683,7 @@ def evaluate_my_trading_rules(codes: Optional[List[str]] = None, start: str = "2
             is_trend_pb = (t_score >= 4 and above_ma60_map.get(c, False) and pct_f <= -2.0)
             if is_dip50 or is_trend_pb:
                 tag_lbl = "📈 多周期趋势回踩(Han4~5分)" if is_trend_pb else ("🟢 >MA60强趋势回调可配1手" if above_ma60_map.get(c, False) else "🟡 10%~50%常规回调(优先选>MA60)")
+                lad_sat = _build_daily_trade_ladder(px, shares_now, atr14=atr14)
                 sat_lt50.append({
                     "code": c, "name": r["name"], "role": "sat",
                     "current_price": px, "pct_chg": pct, "rank_pct": rp,
@@ -23398,6 +23691,7 @@ def evaluate_my_trading_rules(codes: Optional[List[str]] = None, start: str = "2
                     "shares_1w": shares_now, "est_amt_1w": amt_now,
                     "stop_atr_price": stop_atr_now, "stop_atr_pct": stop_atr_pct_now,
                     "stop_cat_price": stop_cat_now, "be_target_price": be_target_now,
+                    "ladder_now": lad_sat,
                     "unlocked": sat_unlocked,
                     "status_txt": tag_lbl if sat_unlocked else "🔒 大盘破MA20：卫星仓自动锁闭不开仓",
                 })
@@ -23610,57 +23904,63 @@ def format_my_rules_markdown(rep: Dict[str, Any]) -> str:
     ]
     if bn:
         lines.extend([
-            "| 代码/名称 | 现价 | 今日涨跌% | 2019排位% | 1万整手 | 前5天灾备(-12%) / 过5天ATR止损 | +6%卖半推保本价 | 提示 |",
-            "|---|---:|---:|---:|---|---|---|---|",
+            "| 代码/名称 | 现价(跌%) | 排位% | 低于何时买(整手) | 高于何时阶梯卖(按阶梯卖多少) | 低于何时止损全卖 | 提示 |",
+            "|---|---:|---:|---|---|---|---|",
         ])
         for x in bn:
+            lad = x.get("ladder_now") or _build_daily_trade_ladder(x["current_price"], x["shares_1w"], x.get("atr14"))
             lines.append(
-                f"| {x['code']} {x['name']} | {x['current_price']} | **{x['pct_chg']:+.2f}%** | "
-                f"**{x['rank_pct']:.1f}%** | **{x['shares_1w']}股** (¥{x['est_amt_1w']:.0f}) | "
-                f"**{x['stop_cat_price']}** / {x['stop_atr_price']}({x['stop_atr_pct']}%) | {x.get('be_target_price','-')}→保{x.get('be_stop_price','-')} | {x['st_warn'] or x['window_status']} |"
+                f"| {x['code']} {x['name']} | {x['current_price']} (**{x['pct_chg']:+.2f}%**) | "
+                f"**{x['rank_pct']:.1f}%** | ≤**{x['current_price']}**买**{x['shares_1w']}股**(¥{x['est_amt_1w']:.0f}) | "
+                f"{lad['sell_high_short']} | {lad['sell_low_short']} | {x['st_warn'] or x['window_status']} |"
             )
     else:
         lines.append("- 今日暂无同时满足「2019排位<10% 且 当日跌幅≥5%」的核心买点（保持空仓等待，无匹配不硬买）。")
 
-    lines.extend(["", "### 🟡 二、80%核心【<10% 低位候补雷达】（提前算好 -5% 触发价与止损底线）"])
+    lines.extend(["", f"### 🟡 二、80%核心【<10% 低位候补雷达】（全池{len(wl)}只 · 明确低于何价买 / 高于何价阶梯卖多少 / 低于何价止损）"])
     if wl:
         lines.extend([
-            "| 代码/名称 | 现价 | 今日涨跌% | 2019排位% | 跌5%买入参考价 | 距触发还差 | 触发买1万(止损线/灾备) |",
-            "|---|---:|---:|---:|---:|---:|---|",
+            "| 代码/名称 | 现价(涨跌%) | 排位% | 低于何时买(整手) | 高于何时阶梯卖(按阶梯卖多少) | 低于何时止损全卖 |",
+            "|---|---:|---:|---|---|---|",
         ])
         for x in wl:
             ps = f"{x['pct_chg']:+.2f}%" if x["pct_chg"] is not None else "--"
+            lad = x.get("ladder_trig") or _build_daily_trade_ladder(x["trigger_5pct_price"], x["shares_at_trig"], x.get("atr14"))
             lines.append(
-                f"| {x['code']} {x['name']} | {x['current_price']} | {ps} | **{x['rank_pct']:.1f}%** | "
-                f"**{x['trigger_5pct_price']}** | {x['gap_to_drop5_pct']:+.2f}% | {x['shares_at_trig']}股 (止{x['stop_atr_at_trig']}/底{x['stop_cat_at_trig']}) {x['st_warn']} |"
+                f"| {x['code']} {x['name']} | {x['current_price']}({ps}) | **{x['rank_pct']:.1f}%** | "
+                f"≤**{x['trigger_5pct_price']}**(差{x['gap_to_drop5_pct']:+.2f}%)买**{x['shares_at_trig']}股** | "
+                f"{lad['sell_high_short']} | {lad['sell_low_short']} {x['st_warn']} |"
             )
     else:
         lines.append("- （当前无 2019~2026 排位 <10% 的候补标的）")
 
-    lines.extend(["", f"### 🟠 二B、20% 稳健卫星平滑仓（10%~50%回调 & Han多周期趋势4~5分回踩，剔除高MAX彩票股与枯竭股 · **{'🟢 大盘≥MA20 已解锁' if sy.get('sat_unlocked') else '🔒 大盘破MA20 锁闭中'}**）"])
+    lines.extend(["", f"### 🟠 二B、20% 稳健卫星平滑仓（10%~50%回调 & Han多周期趋势4~5分回踩 · **{'🟢 大盘≥MA20 已解锁' if sy.get('sat_unlocked') else '🔒 大盘破MA20 锁闭中'}**）"])
     if sl:
         lines.extend([
-            "| 代码/名称 | 现价 | 今日涨跌% | 2019排位% | Han趋势分(>MA60) | 1万整手(灾备/ATR) | 状态 |",
-            "|---|---:|---:|---:|:---:|---|---|",
+            "| 代码/名称 | 现价(涨跌%) | 排位% | 低于何时买(整手) | 高于何时阶梯卖(卖多少) | 低于何时止损卖 | 状态 |",
+            "|---|---:|---:|---|---|---|---|",
         ])
         for s_x in sl[:10]:
+            lad = s_x.get("ladder_now") or _build_daily_trade_ladder(s_x["current_price"], s_x["shares_1w"])
             lines.append(
-                f"| {s_x['code']} {s_x['name']} | {s_x['current_price']} | {s_x['pct_chg']:+.2f}% | {s_x['rank_pct']:.1f}% | "
-                f"{s_x.get('trend_score',0)}/5 ({'🟢是' if s_x['above_ma60'] else '⚪否'}) | {s_x['shares_1w']}股 (底{s_x['stop_cat_price']}/止{s_x['stop_atr_price']}) | {s_x['status_txt']} |"
+                f"| {s_x['code']} {s_x['name']} | {s_x['current_price']}({s_x['pct_chg']:+.2f}%) | {s_x['rank_pct']:.1f}% | "
+                f"≤{s_x['current_price']}买**{s_x['shares_1w']}股**(趋势{s_x.get('trend_score',0)}/5) | "
+                f"{lad['sell_high_short']} | {lad['sell_low_short']} | {s_x['status_txt']} |"
             )
     else:
         lines.append("- 今日暂无满足「10%~50% 且 跌≥3%」的稳健卫星候补。")
 
     if ss:
-        lines.extend(["", "### 🔔 三、持仓 A4 保本卖点跟踪（5天等洗盘 · +6%卖半推+0.40%保本 · +15%/60天收手）"])
-        lines.append("| 仓位/代码 | 买入价/股数(天数) | 现价 | 扣费净盈亏 | 有效止损线 | 体系操作指令 |")
-        lines.append("|---|---|---:|---:|---:|---|")
+        lines.extend(["", "### 🔔 三、持仓 A4 保本阶梯卖点跟踪（明确高于何价卖多少 / 低于何价全清）"])
+        lines.append("| 仓位/代码 | 成本×股数(天数) | 现价(净盈亏%) | 高于何时按阶梯卖多少 | 低于何时止损清仓 | 体系操作指令 |")
+        lines.append("|---|---|---:|---|---|---|")
         for s_item in ss:
             r_tag = "卫星20%" if s_item.get("role") == "sat" else "核心80%"
+            lad_h = _build_daily_trade_ladder(s_item["buy_price"], s_item["shares"])
             lines.append(
-                f"| [{r_tag}] {s_item['code']} {s_item['name']} | {s_item['buy_price']}×{s_item['shares']}股 ({s_item.get('days_held',0)}天) | "
-                f"{s_item['current_price']} | {s_item['net_pnl_yuan']:+.1f}元 ({s_item['net_pnl_pct']:+.2f}%) | "
-                f"{s_item.get('effective_stop','-')} {'(BE已护)' if s_item.get('be_armed') else ''} | {s_item['advice']} |"
+                f"| [{r_tag}] {s_item['code']} {s_item['name']} | {s_item['buy_price']}×{s_item['shares']}股({s_item.get('days_held',0)}天) | "
+                f"{s_item['current_price']}({s_item['net_pnl_pct']:+.2f}%) | {lad_h['sell_high_short']} | "
+                f"低于 **{s_item.get('effective_stop','-')}** {'(BE保本已护)' if s_item.get('be_armed') else '(有效止损)'} 清{s_item['shares']}股 | {s_item['advice']} |"
             )
 
     lines.extend(["", "### 💰 四、基金/ETF 仓位限额（1500/2500）与 +5%/+10% 止盈"])
@@ -23710,29 +24010,31 @@ def my_rules_report_html(rep: Dict[str, Any]) -> str:
 
     bn_rows = "".join(
         f'<tr><td><b>{x["code"]} {x["name"]}</b><div class="mu">{_html.escape(x["st_warn"] or x["window_status"])}</div></td>'
-        f'<td>{x["current_price"]}</td><td style="color:#22c55e;font-weight:700">{x["pct_chg"]:+.2f}%</td>'
-        f'<td style="color:#38bdf8;font-weight:700">{x["rank_pct"]:.1f}%</td>'
-        f'<td><b>{x["shares_1w"]}股</b> (¥{x["est_amt_1w"]:.0f})<div class="mu">双向税费¥{x["rt_fee_yuan"]}</div></td>'
-        f'<td>前5天灾备 <b style="color:#f87171">{x["stop_cat_price"]}</b><div class="mu">过5天收盘ATR {x["stop_atr_price"]} · +6%({x.get("be_target_price","-")})卖半</div></td>'
-        f'<td><button onclick="fillPlan(\'{x["code"]}\',{x["current_price"]},{x["shares_1w"]})" style="background:#059669">算分批单</button> <button onclick="logBuy(\'{x["code"]}\',\'{_html.escape(x["name"])}\',{x["current_price"]},{x["shares_1w"]},\'core\')">记核心买入</button></td></tr>'
+        f'<td>{x["current_price"]}</td><td class="dn">{x["pct_chg"]:+.2f}%</td>'
+        f'<td style="color:#2563eb;font-weight:700">{x["rank_pct"]:.1f}%</td>'
+        f'<td><b style="color:#dc2626">低于 {x["current_price"]} 买 {x["shares_1w"]}股</b><div class="mu">¥{x["est_amt_1w"]:.0f} · 双向税费¥{x["rt_fee_yuan"]}</div></td>'
+        f'<td style="color:#b45309;font-weight:600">{_html.escape((x.get("ladder_now") or {}).get("sell_high_short") or ("+6%("+str(x.get("be_target_price","-"))+")卖半")) }</td>'
+        f'<td><div style="color:#dc2626;font-weight:600">{_html.escape((x.get("ladder_now") or {}).get("sell_low_short") or ("前5天灾备 "+str(x["stop_cat_price"])+" · 过5天"+str(x["stop_atr_price"])))}</div></td>'
+        f'<td><button onclick="fillPlan(\'{x["code"]}\',{x["current_price"]},{x["shares_1w"]})" style="background:#1e6f50">算分批单</button> <button onclick="logBuy(\'{x["code"]}\',\'{_html.escape(x["name"])}\',{x["current_price"]},{x["shares_1w"]},\'core\')">记核心买入</button></td></tr>'
         for x in bn
-    ) or '<tr><td colspan="7" class="mu">今日暂无同时满足【2019排位<10% 且 当日跌幅≥5%】的核心买点（保本第一，无匹配耐心空仓等待）。</td></tr>'
+    ) or '<tr><td colspan="8" class="mu">今日暂无同时满足【2019排位<10% 且 当日跌幅≥5%】的核心买点（保本第一，无匹配耐心空仓等待）。</td></tr>'
 
     wl_rows = "".join(
         f'<tr><td><b>{x["code"]} {x["name"]}</b><div class="mu">{_html.escape(x["st_warn"])}</div></td>'
         f'<td>{x["current_price"]}</td><td>{("%+.2f%%" % x["pct_chg"]) if x["pct_chg"] is not None else "--"}</td>'
-        f'<td style="color:#38bdf8">{x["rank_pct"]:.1f}%</td>'
-        f'<td><b style="color:#f59e0b">{x["trigger_5pct_price"]}</b></td><td>还需跌 {x["gap_to_drop5_pct"]:+.2f}%</td>'
-        f'<td>{x["shares_at_trig"]}股 (¥{x["est_amt_at_trig"]:.0f})<div class="mu">止{x["stop_atr_at_trig"]} / 灾备{x["stop_cat_at_trig"]}</div></td></tr>'
+        f'<td style="color:#2563eb;font-weight:700">{x["rank_pct"]:.1f}%</td>'
+        f'<td><b style="color:#b45309">≤ {x["trigger_5pct_price"]} 买 {x["shares_at_trig"]}股</b><div class="mu">还需跌 {x["gap_to_drop5_pct"]:+.2f}% (¥{x["est_amt_at_trig"]:.0f})</div></td>'
+        f'<td style="color:#1e6f50;font-weight:600">{_html.escape((x.get("ladder_trig") or {}).get("sell_high_short") or "-")}</td>'
+        f'<td style="color:#dc2626">{_html.escape((x.get("ladder_trig") or {}).get("sell_low_short") or ("止"+str(x["stop_atr_at_trig"])+" / 灾备"+str(x["stop_cat_at_trig"])))}</td></tr>'
         for x in wl
     ) or '<tr><td colspan="7" class="mu">暂无 <10% 候补标的</td></tr>'
 
     sat_rows = "".join(
         f'<tr><td><b>{x["code"]} {x["name"]}</b><div class="mu">{_html.escape(x["status_txt"])}</div></td>'
-        f'<td>{x["current_price"]}</td><td style="color:#22c55e">{x["pct_chg"]:+.2f}%</td>'
-        f'<td style="color:#fbbf24">{x["rank_pct"]:.1f}%</td>'
+        f'<td>{x["current_price"]}</td><td class="dn">{x["pct_chg"]:+.2f}%</td>'
+        f'<td style="color:#b45309;font-weight:700">{x["rank_pct"]:.1f}%</td>'
         f'<td>{"🟢 &gt;MA60" if x["above_ma60"] else "⚪ 弱于MA60"}</td>'
-        f'<td>{x["shares_1w"]}股 (灾备{x["stop_cat_price"]} / 过5天{x["stop_atr_price"]})</td>'
+        f'<td><b>≤ {x["current_price"]} 买 {x["shares_1w"]}股</b><div class="mu">阶梯: {_html.escape((x.get("ladder_now") or {}).get("sell_high_short") or "-")}</div><div class="mu" style="color:#dc2626">止损: {_html.escape((x.get("ladder_now") or {}).get("sell_low_short") or "-")}</div></td>'
         f'<td>{"<button onclick=\"logBuy(\x27" + x["code"] + "\x27,\x27" + _html.escape(x["name"]) + "\x27," + str(x["current_price"]) + "," + str(x["shares_1w"]) + ",\x27sat\x27)\" style=\"background:#d97706\">记卫星买入</button>" if x["unlocked"] else "<span class=\"mu\">🔒 MA20下锁闭</span>"}</td></tr>'
         for x in sl
     ) or '<tr><td colspan="7" class="mu">今日暂无满足「10%~50% 且 当日跌≥3%」的稳健卫星候补（非ST/非高危）</td></tr>'
@@ -23741,21 +24043,23 @@ def my_rules_report_html(rep: Dict[str, Any]) -> str:
         f'<tr><td><b>{s_i["code"]} {s_i["name"]}</b> <span class="mu">[{"卫星20%" if s_i.get("role")=="sat" else "核心80%"}]</span></td>'
         f'<td>{s_i["buy_price"]} × {s_i["shares"]}股 ({s_i["buy_date"]} · 第{s_i.get("days_held",0)}天)</td>'
         f'<td>{s_i["current_price"]}<div class="mu">有效止损 <b>{s_i.get("effective_stop","-")}</b> {"🛡️BE护航" if s_i.get("be_armed") else ""}</div></td>'
-        f'<td style="color:{"#ef4444" if s_i["net_pnl_yuan"]>=0 else "#22c55e"}">{s_i["net_pnl_yuan"]:+.1f}元 ({s_i["net_pnl_pct"]:+.2f}%)</td>'
-        f'<td><b>{s_i.get("scaled_now",{}).get("zone","-")}</b> → 应卖 <b>{s_i.get("scaled_now",{}).get("target_sell_shares",0)}股</b><div class="mu">{_html.escape(s_i["advice"])}</div></td>'
+        f'<td style="color:{"#dc2626" if s_i["net_pnl_yuan"]>=0 else "#16a34a"};font-weight:700">{s_i["net_pnl_yuan"]:+.1f}元 ({s_i["net_pnl_pct"]:+.2f}%)</td>'
+        f'<td><b>{s_i.get("scaled_now",{}).get("zone","-")}</b> → 应卖 <b>{s_i.get("scaled_now",{}).get("target_sell_shares",0)}股</b><div class="mu">{_html.escape(s_i["advice"])}</div>'
+        f'<div class="mu" style="color:#1e6f50">阶梯止盈: {_html.escape(_build_daily_trade_ladder(s_i["buy_price"], s_i["shares"])["sell_high_short"])}</div>'
+        f'<div class="mu" style="color:#dc2626">低位止损: {_html.escape(_build_daily_trade_ladder(s_i["buy_price"], s_i["shares"])["sell_low_short"])}</div></td>'
         f'<td><button onclick="markBeHalf({s_i["index"]},{s_i["current_price"]})" style="background:#0284c7" title="涨+6%先卖半仓并推+0.40%保本">+6%卖半保本</button> '
-        f'<button onclick="fillPlan(\'{s_i["code"]}\',{s_i["buy_price"]},{s_i["shares"]})" style="background:#059669">阶梯</button> '
-        f'<button style="background:#475569" onclick="rmLot({s_i["index"]})">移除</button></td></tr>'
+        f'<button onclick="fillPlan(\'{s_i["code"]}\',{s_i["buy_price"]},{s_i["shares"]})" style="background:#1e6f50">阶梯</button> '
+        f'<button class="sec" onclick="rmLot({s_i["index"]})">移除</button></td></tr>'
         for s_i in ss
-    ) or '<tr><td colspan="6" class="mu">暂无登记短线买入持仓（上方点「记核心买入/记卫星买入」后，自动跟踪 5天等待期 · +6%卖半推+0.40%保本 · +15%/60天收手）。</td></tr>'
+    ) or '<tr><td colspan="6" class="mu">暂无登记短线买入持仓（上方点「记核心买入/记卫星买入」后，自动跟踪 5天等待期 · +6%卖半推+0.40%保本 · 阶梯止盈）。</td></tr>'
 
     fa_rows = "".join(
         f'<tr><td><b>{f["code"]} {f["name"]}</b></td><td>{f["tier_label"]}</td>'
         f'<td>¥{f["invested"]:.0f} / 剩 <b>¥{f["remaining_yuan"]:.0f}</b></td>'
         f'<td>{f["cost_nav"] or "-"} → {f["cur_nav"] or "-"}</td>'
-        f'<td style="color:{"#ef4444" if (f["pnl_pct"] or 0)>=5 else "#cbd5e1"};font-weight:700">{("%+.2f%%" % f["pnl_pct"]) if f["pnl_pct"] is not None else "--"}</td>'
+        f'<td style="color:{"#dc2626" if (f["pnl_pct"] or 0)>=5 else "#334155"};font-weight:700">{("%+.2f%%" % f["pnl_pct"]) if f["pnl_pct"] is not None else "--"}</td>'
         f'<td>{_html.escape(f["action"])}</td>'
-        f'<td><button style="background:#475569" onclick="delFund(\'{f["code"]}\')">删</button></td></tr>'
+        f'<td><button class="sec" onclick="delFund(\'{f["code"]}\')">删</button></td></tr>'
         for f in fa
     )
 
@@ -23763,66 +24067,70 @@ def my_rules_report_html(rep: Dict[str, Any]) -> str:
 
     sr_rows = "".join(
         f'<tr><td><b>{r["code"]} {r["name"]}</b><div class="mu">{_html.escape(r["st_warn"])}</div></td>'
-        f'<td>{r["price"]}</td><td style="color:#38bdf8">{r["rank_pct"]:.1f}%</td>'
-        f'<td style="color:#34d399">{_html.escape(r["signal"])}</td></tr>'
+        f'<td>{r["price"]}</td><td style="color:#2563eb;font-weight:700">{r["rank_pct"]:.1f}%</td>'
+        f'<td style="color:#1e6f50;font-weight:600">{_html.escape(r["signal"])}</td></tr>'
         for r in (rep.get("surge_radar") or [])
     ) or '<tr><td colspan="4" class="mu">暂无低位极窄压缩或放量点火标的</td></tr>'
 
     ca_rows = "".join(
         f'<tr><td><b>{r["code"]} {r["name"]}</b></td><td>{r["price"]}</td>'
-        f'<td style="color:#f59e0b">{r["rank_pct"]:.1f}%</td>'
-        f'<td style="color:#ef4444">20日 <b>{r["ret20_pct"]:+.1f}%</b> · 换手 {r["turnover"]}%<div class="mu">{_html.escape(r["level"])}</div></td></tr>'
+        f'<td style="color:#d97706;font-weight:700">{r["rank_pct"]:.1f}%</td>'
+        f'<td style="color:#dc2626">20日 <b>{r["ret20_pct"]:+.1f}%</b> · 换手 {r["turnover"]}%<div class="mu">{_html.escape(r["level"])}</div></td></tr>'
         for r in (rep.get("crash_alerts") or [])
     ) or '<tr><td colspan="4" class="mu">暂无高位(≥85%) + 20日暴涨≥25% 警戒标的</td></tr>'
 
     q_pct = float(sy.get("quarter_pnl_pct") or 0.0)
     q_bar = max(0.0, min(100.0, q_pct / 10.0 * 100.0))
-    sat_badge = '<span style="color:#34d399;font-weight:700">🟢 大盘≥MA20 · 20%卫星已解锁</span>' if sy.get("sat_unlocked") else '<span style="color:#f59e0b;font-weight:700">🔒 大盘破MA20 · 20%卫星锁闭中</span>'
+    sat_badge = '<span style="color:#16a34a;font-weight:700">🟢 大盘≥MA20 · 20%卫星已解锁</span>' if sy.get("sat_unlocked") else '<span style="color:#d97706;font-weight:700">🔒 大盘破MA20 · 20%卫星锁闭中</span>'
+    side_rules = f"""
+    <div class="rs5-sgrp">— 交易体系模块 —</div>
+    <a class="rs5-sbtn active" href="#topSummary">🛡️ 账户总防线与规则</a>
+    <a class="rs5-sbtn" href="#qaBox">💬 策略一问一答</a>
+    <a class="rs5-sbtn" href="#buyCoreCard">🟢 今日可买 (80%核心)</a>
+    <a class="rs5-sbtn" href="#watchCard">🟡 &lt;10% 低位候补雷达</a>
+    <a class="rs5-sbtn" href="#satCard">🟠 20% 卫星回调候补</a>
+    <a class="rs5-sbtn" href="#sellCard">🔔 持仓保本与阶梯止盈</a>
+    <a class="rs5-sbtn" href="#ladderCard">📐 条件单抄写计算器</a>
+    <a class="rs5-sbtn" href="#fundCard">💰 基金/ETF +5%/+10%</a>
+    <a class="rs5-sbtn" href="#radarCard">📡 潜伏/避雷雷达</a>
+    <div class="rs5-sgrp">— 跨板块跳转 —</div>
+    <a class="rs5-sbtn" href="/">📈 板块一：实时看板</a>
+    <a class="rs5-sbtn" href="/price_pos">📍 板块六：排位指针</a>
+    <a class="rs5-sbtn" href="/price_freq">📊 板块三：6年频率</a>
+    <a class="rs5-sbtn" href="/desk">🤖 板块四：AI交易台</a>
+    """
 
     return f"""<!DOCTYPE html>
 <html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>保本优先·盈利为辅 交易体系总控台 & 我的每日可买清单</title>
-<style>
-  body {{ margin:0; padding:14px; background:#090d16; color:#f1f5f9; font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif; font-size:13px; }}
-  .wrap {{ max-width:1320px; margin:0 auto; }}
-  .card {{ background:#111827; border:1px solid #263147; border-radius:10px; padding:12px 14px; margin-bottom:12px; }}
-  .row {{ display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; }}
-  .kpi-grid {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(210px,1fr)); gap:8px; margin-top:8px; }}
-  .kpi {{ background:#0b1220; border:1px solid #1e293b; border-radius:8px; padding:8px 10px; }}
-  table {{ width:100%; border-collapse:collapse; margin-top:8px; font-size:12.5px; }}
-  th, td {{ padding:7px 8px; border-bottom:1px solid #1e293b; text-align:left; }}
-  th {{ color:#94a3b8; background:#0f172a; }}
-  .mu {{ color:#94a3b8; font-size:11.5px; }}
-  button, a.btn {{ background:#2563eb; color:#fff; border:none; border-radius:6px; padding:5px 10px; font-size:12px; cursor:pointer; text-decoration:none; }}
-  input, select {{ background:#020617; color:#fff; border:1px solid #334155; border-radius:6px; padding:5px 7px; font-size:12px; }}
-</style></head><body><div class="wrap">
-<div class="card" style="border-color:#1d4ed8">
+<title>保本优先·盈利为辅 交易体系总控台 & 我的每日可买阶梯清单</title>
+<style>{_rs5_web_css()}</style></head><body>
+{_rs5_web_header(2, "板块二：保本体系与买卖阶梯 &gt; 模块B：每日可买清单、高于何时阶梯卖与低于何时止损", "", side_rules)}
+<div class="card" id="topSummary" style="border-left:4px solid #1e6f50">
   <div class="row">
-    <div><b style="font-size:17px">🛡️ 保本优先·盈利为辅 交易体系总控台 ｜ 我的每日可买清单与基金止盈提醒</b>
+    <div><b style="font-size:16px">🛡️ 保本优先·盈利为辅 交易体系总控台 ｜ 我的每日可买清单与基金止盈提醒（含阶梯卖出全览）</b>
       <span class="mu" style="margin-left:8px">截至 {rep.get('as_of','-')} {rep.get('now_time','')} ｜ 核心可买 <b>{len(bn)}</b> ｜ &lt;10%候补 <b>{len(wl)}</b> ｜ 卫星&lt;50% <b>{len(sl)}</b></span></div>
     <div style="display:flex;gap:6px;flex-wrap:wrap">
       <button onclick="location.reload()">⚡ 刷新实时行情</button>
-      <a class="btn" style="background:#334155" href="/price_pos">排位指针↗</a>
-      <a class="btn" style="background:#334155" href="/price_freq">6年频率表↗</a>
-      <a class="btn" style="background:#7c3aed" href="/desk">AI交易台↗</a>
-      <a class="btn" style="background:#334155" href="/">实时看板↗</a>
+      <a class="btn sec" href="/price_pos">排位指针↗</a>
+      <a class="btn sec" href="/price_freq">6年频率表↗</a>
+      <a class="btn" style="background:#6d28d9" href="/desk">AI交易台↗</a>
     </div>
   </div>
-  <div style="margin-top:8px;padding:8px 10px;background:#0b1220;border-radius:6px;border-left:4px solid {"#ef4444" if sy.get("dd_halted") else ("#a855f7" if sy.get("quarter_locked") else "#10b981")}">
+  <div style="margin-top:8px;padding:8px 10px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:6px;border-left:4px solid {"#dc2626" if sy.get("dd_halted") else ("#7c3aed" if sy.get("quarter_locked") else "#16a34a")}">
     <b>{_html.escape(sy.get("operating_mode",""))}</b>
     <div class="mu" style="margin-top:3px">{_html.escape(sy.get("rules_summary",""))}</div>
   </div>
   <div class="kpi-grid">
     <div class="kpi">
       <div class="mu">{_html.escape(sy.get("quarter_label",""))} 季度 +10% 盈利收手进度</div>
-      <div style="font-size:16px;font-weight:700;color:{"#a855f7" if sy.get("quarter_locked") else "#38bdf8"}">{q_pct:+.2f}% <span class="mu">/ +10.0% (¥{sy.get("quarter_total_pnl",0):+.0f})</span></div>
-      <div style="height:6px;background:#1e293b;border-radius:4px;margin-top:4px;overflow:hidden"><div style="width:{q_bar:.0f}%;height:100%;background:{"#a855f7" if sy.get("quarter_locked") else "#10b981"}"></div></div>
+      <div style="font-size:16px;font-weight:700;color:{"#7c3aed" if sy.get("quarter_locked") else "#2563eb"}">{q_pct:+.2f}% <span class="mu">/ +10.0% (¥{sy.get("quarter_total_pnl",0):+.0f})</span></div>
+      <div style="height:6px;background:#e2e8f0;border-radius:4px;margin-top:4px;overflow:hidden"><div style="width:{q_bar:.0f}%;height:100%;background:{"#7c3aed" if sy.get("quarter_locked") else "#16a34a"}"></div></div>
     </div>
     <div class="kpi">
       <div class="mu">账户总防线（-15% 回撤熔断+冷静重启）</div>
-      <div style="font-size:16px;font-weight:700;color:{"#ef4444" if sy.get("dd_halted") else "#22c55e"}">{sy.get("dd_pct",0.0):.2f}% <span class="mu">/ -15.0% (本金¥{sy.get("capital",50000):.0f})</span></div>
-      <div class="mu" style="margin-top:3px">本金 <input id="accCap" type="number" value="{sy.get('capital',50000)}" style="width:68px"> 已落袋 <input id="accQpnl" type="number" value="{sy.get('quarter_realized_pnl',0)}" style="width:62px"> <button onclick="saveAcc()" style="padding:2px 6px">更新</button> {"<button onclick=\"resetHalt(" + str(sy.get('cur_equity',50000)) + ")\" style=\"padding:2px 6px;background:#f59e0b\">冷静重启</button>" if sy.get("dd_halted") else ""}</div>
+      <div style="font-size:16px;font-weight:700;color:{"#dc2626" if sy.get("dd_halted") else "#16a34a"}">{sy.get("dd_pct",0.0):.2f}% <span class="mu">/ -15.0% (本金¥{sy.get("capital",50000):.0f})</span></div>
+      <div class="mu" style="margin-top:3px">本金 <input id="accCap" type="number" value="{sy.get('capital',50000)}" style="width:68px"> 已落袋 <input id="accQpnl" type="number" value="{sy.get('quarter_realized_pnl',0)}" style="width:62px"> <button onclick="saveAcc()" style="padding:2px 6px">更新</button> {"<button onclick=\"resetHalt(" + str(sy.get('cur_equity',50000)) + ")\" style=\"padding:2px 6px;background:#d97706\">冷静重启</button>" if sy.get("dd_halted") else ""}</div>
     </div>
     <div class="kpi">
       <div class="mu">动态仓位闸门（复利每手建议 ¥{sy.get("slot_budget_yuan",10000):.0f}）</div>
@@ -23836,13 +24144,13 @@ def my_rules_report_html(rep: Dict[str, Any]) -> str:
   </div>
 </div>
 
-<div class="card" id="qaBox" style="border-color:#7c3aed">
+<div class="card" id="qaBox" style="border-left:4px solid #6d28d9">
   <div class="row">
     <b>💬 策略一问一答（先算近6年股价区间与概率 → 1/4凯利仓位 → 跟着保本策略裁决买或卖）</b>
     <div style="display:flex;gap:5px;flex-wrap:wrap">
-      <button style="background:#334155" onclick="fillQa('002531 股价5.09 亏损6% 持有3天 要不要卖')">例1: 5天内亏6%</button>
-      <button style="background:#334155" onclick="fillQa('000802 股价3.60 盈利7.2% 持有8天 要不要卖')">例2: 盈7%卖半保本</button>
-      <button style="background:#334155" onclick="fillQa('000802 现价3.36 当日跌8% 能不能买')">例3: 极低暴跌买点</button>
+      <button class="sec" onclick="fillQa('002531 股价5.09 亏损6% 持有3天 要不要卖')">例1: 5天内亏6%</button>
+      <button class="sec" onclick="fillQa('000802 股价3.60 盈利7.2% 持有8天 要不要卖')">例2: 盈7%卖半保本</button>
+      <button class="sec" onclick="fillQa('000802 现价3.36 当日跌8% 能不能买')">例3: 极低暴跌买点</button>
     </div>
   </div>
   <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:8px">
@@ -23851,32 +24159,32 @@ def my_rules_report_html(rep: Dict[str, Any]) -> str:
     股价 <input id="qaPx" type="number" step="0.01" placeholder="现价" style="width:68px">
     盈亏% <input id="qaRet" type="number" step="0.1" placeholder="如-6/8" style="width:66px">
     持有天 <input id="qaDays" type="number" placeholder="天数" style="width:56px">
-    <button onclick="askStrategy()" style="background:#7c3aed;font-weight:700">🤖 立即问答</button>
+    <button onclick="askStrategy()" style="background:#6d28d9;font-weight:700">🤖 立即问答</button>
   </div>
-  <div id="qaOut" style="margin-top:8px;padding:8px 10px;background:#0b1220;border-radius:8px;display:none"></div>
+  <div id="qaOut" style="margin-top:8px;padding:8px 10px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:8px;display:none"></div>
 </div>
 
-<div class="card" style="border-color:#059669">
-  <b>🟢 一、80% 核心仓今日【可以买入】（2019~2026排位&lt;10% 且 当日跌≥5%，单笔1万元锁5元佣金）</b>
-  <table><tr><th>股票</th><th>现价</th><th>今日涨跌%</th><th>2019排位%</th><th>1万整手买法</th><th>5天灾备(-12%) / ATR / +6%保本</th><th>操作</th></tr>{bn_rows}</table>
+<div class="card" id="buyCoreCard" style="border-left:4px solid #1e6f50">
+  <b>🟢 一、80% 核心仓今日【可以买入】（2019~2026排位&lt;10% 且 当日跌≥5%，单笔1万元锁5元佣金 · 含高于何时阶梯卖与低于何时止损）</b>
+  <table><tr><th>股票</th><th>现价</th><th>今日涨跌%</th><th>2019排位%</th><th>低于何时买 & 股数</th><th>高于何时按阶梯卖多少</th><th>低于何时止损卖多少</th><th>操作</th></tr>{bn_rows}</table>
 </div>
 
-<div class="card">
-  <b>🟡 二、80% 核心【&lt;10% 低位候补雷达】（提前算好 -5% 触发价线、整手股数与止损底线）</b>
-  <table><tr><th>股票</th><th>现价</th><th>今日涨跌%</th><th>2019排位%</th><th>跌5%触发价线</th><th>距触发还差</th><th>触发时买1万(止损参考)</th></tr>{wl_rows}</table>
+<div class="card" id="watchCard">
+  <b>🟡 二、80% 核心【&lt;10% 低位候补雷达】（跌至触发价即买入，已算好高于何时按阶梯卖多少 &amp; 低于何时止损全卖）</b>
+  <table><tr><th>股票</th><th>现价</th><th>今日涨跌%</th><th>2019排位%</th><th>低于何时触发买 & 股数</th><th>买后高于何时按阶梯卖多少</th><th>买后低于何时止损卖多少</th></tr>{wl_rows}</table>
 </div>
 
-<div class="card" style="border-color:#d97706">
+<div class="card" id="satCard" style="border-left:4px solid #d97706">
   <b>🟠 二B、20% 稳健卫星平滑仓（10%~50% + 当日跌≥3%，大盘≥MA20 自动解锁 / 破MA20自动锁闭）</b>
-  <table><tr><th>股票</th><th>现价</th><th>今日涨跌%</th><th>2019排位%</th><th>&gt;MA60趋势</th><th>1万整手(灾备/ATR)</th><th>操作</th></tr>{sat_rows}</table>
+  <table><tr><th>股票</th><th>现价</th><th>今日涨跌%</th><th>2019排位%</th><th>&gt;MA60趋势</th><th>买法 / 阶梯卖 / 止损线</th><th>操作</th></tr>{sat_rows}</table>
 </div>
 
-<div class="card">
-  <b>🔔 三、持仓 A4 保本卖点跟踪（前5天仅守-12%灾备 · +6%卖半推+0.40%保本 · +15%或60天收手）</b>
-  <table><tr><th>股票/角色</th><th>买入记录</th><th>现价 / 有效止损</th><th>扣费净盈亏</th><th>公式应卖股数 & 体系指令</th><th>管理</th></tr>{ss_rows}</table>
+<div class="card" id="sellCard">
+  <b>🔔 三、持仓 A4 保本卖点与阶梯止盈跟踪（前5天仅守-12%灾备 · +6%卖半推+0.40%保本 · +12%→+18%/回撤7%止盈）</b>
+  <table><tr><th>股票/角色</th><th>买入记录</th><th>现价 / 有效止损</th><th>扣费净盈亏</th><th>公式应卖股数 & 阶梯/止损指令</th><th>管理</th></tr>{ss_rows}</table>
 </div>
 
-<div class="card" style="border-color:#3b82f6">
+<div class="card" id="ladderCard" style="border-left:4px solid #2563eb">
   <div class="row">
     <b>📐 三B、前端分批公式算单板 & 券商条件单抄写台（盈利过手续费分批卖 · 亏损按比例分批卖 · ±全卖）</b>
     <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
@@ -23887,13 +24195,13 @@ def my_rules_report_html(rep: Dict[str, Any]) -> str:
       亏损全卖% <input id="pSl" type="number" step="0.5" value="5" style="width:55px">
       分批档数 <select id="pTr"><option value="4" selected>4批(每批~2500元防5元佣金)</option><option value="3">3批</option><option value="2">2批</option></select>
       <button onclick="renderLadder()">⚡ 立即计算</button>
-      <button style="background:#475569" onclick="applyBestParams()">切到实证A4推荐(+15%目标/-12%灾备)</button>
+      <button class="sec" onclick="applyBestParams()">切到实证A4推荐(+15%目标/-12%灾备)</button>
     </div>
   </div>
   <div id="ladderBox" style="margin-top:8px"></div>
 </div>
 
-<div class="card">
+<div class="card" id="fundCard">
   <div class="row">
     <b>💰 四、基金/ETF 仓位与 +5%可抛 / +10%必抛 监控</b>
     <div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center">
@@ -23910,15 +24218,14 @@ def my_rules_report_html(rep: Dict[str, Any]) -> str:
   <table><tr><th>基金/ETF</th><th>上限级别</th><th>已投/剩可投</th><th>成本→现价</th><th>盈亏%</th><th>止盈提示</th><th>删</th></tr>{fa_rows}</table>
 </div>
 
-<div class="card">
+<div class="card" id="radarCard">
   <b>📡 五、大涨潜伏(极低位+布林最窄20%压缩 / 放量长阳) & 高位暴涨暴跌警报雷达（2019~2026统计概率偏移）</b>
   <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(460px,1fr));gap:10px;margin-top:6px">
     <table><tr><th>🟢 大涨前兆潜伏/点火</th><th>现价</th><th>2019排位</th><th>触发信号</th></tr>{sr_rows}</table>
     <table><tr><th>🔴 高位暴涨防暴跌警报</th><th>现价</th><th>2019排位</th><th>20日涨幅 / 换手警戒</th></tr>{ca_rows}</table>
   </div>
 </div>
-<div class="mu">⚠ {_html.escape(rep.get('disclaimer',''))}</div>
-</div>
+<div class="mu" style="margin-bottom:10px">⚠ {_html.escape(rep.get('disclaimer',''))}</div>
 <script>
 async function postRule(body) {{
   await fetch('/api/my_rules', {{method:'POST', headers:{{'Content-Type':'application/json'}}, body: JSON.stringify(body)}});
@@ -23948,21 +24255,21 @@ async function askStrategy() {{
   }};
   const r = await fetch('/api/strategy_qa', {{method:'POST', headers:{{'Content-Type':'application/json'}}, body: JSON.stringify(body)}});
   const d = await r.json();
-  if (!d.ok) {{ box.innerHTML = `<div style="color:#f87171">❌ ${{d.verdict || d.error}}</div>`; return; }}
+  if (!d.ok) {{ box.innerHTML = `<div style="color:#dc2626">❌ ${{d.verdict || d.error}}</div>`; return; }}
   const sy = d.six_year, ind = d.indicators, kl = sy.kelly || {{}};
   const bars = (sy.bins || []).map(b => {{
     const isC = b.idx === sy.cur_bin.idx;
     const h = Math.max(8, Math.min(48, Math.round(b.pct * 1.6)));
     return `<div style="flex:1;text-align:center;font-size:10.5px">` +
-      `<div style="color:${{isC?'#fbbf24':'#94a3b8'}}">${{b.pct.toFixed(1)}}%</div>` +
-      `<div style="height:48px;display:flex;align-items:flex-end;justify-content:center"><div style="width:76%;height:${{h}}px;background:${{isC?'#f59e0b':'#3b82f6'}};border-radius:3px 3px 0 0"></div></div>` +
-      `<div style="color:${{isC?'#fbbf24':'#64748b'}};white-space:nowrap">${{Number(b.lo).toFixed(sy.cur_bin.lo<2?2:1)}}</div></div>`;
+      `<div style="color:${{isC?'#d97706':'#475569'}};font-weight:700">${{b.pct.toFixed(1)}}%</div>` +
+      `<div style="height:48px;display:flex;align-items:flex-end;justify-content:center"><div style="width:76%;height:${{h}}px;background:${{isC?'#d97706':'#2563eb'}};border-radius:3px 3px 0 0"></div></div>` +
+      `<div style="color:${{isC?'#d97706':'#64748b'}};white-space:nowrap">${{Number(b.lo).toFixed(sy.cur_bin.lo<2?2:1)}}</div></div>`;
   }}).join('');
   const rs = (d.reasons || []).map(x => `<li>${{x}}</li>`).join('');
-  const ac = (d.action_steps || []).map(x => `<li style="color:#34d399"><b>${{x}}</b></li>`).join('');
+  const ac = (d.action_steps || []).map(x => `<li style="color:#1e6f50"><b>${{x}}</b></li>`).join('');
   box.innerHTML =
-    `<div style="font-size:15px;font-weight:800;margin-bottom:6px">${{d.verdict}}</div>` +
-    `<div style="padding:7px;background:#020617;border-radius:6px;margin-bottom:6px">` +
+    `<div style="font-size:15px;font-weight:800;margin-bottom:6px;color:#0f172a">${{d.verdict}}</div>` +
+    `<div style="padding:7px;background:#ffffff;border:1px solid #cbd5e1;border-radius:6px;margin-bottom:6px">` +
     `<div><b>① 近6年股价区间与概率</b>：<b>${{sy.code}} ${{sy.name}}</b>（${{sy.n_days}}天）全区间 <b>${{sy.range_6y}}</b> ｜ 评估价 <b>${{sy.eval_price}}</b> (2019排位 <b>${{ind.rank_pct}}%</b>) ｜ 所处带 <b>[${{Number(sy.cur_bin.lo).toFixed(2)}}~${{Number(sy.cur_bin.hi).toFixed(2)}}] (${{sy.cur_bin.days}}天/${{sy.cur_bin.pct}}%)</b> ｜ 6年中枢 <b>[${{Number(sy.peak_bin.lo).toFixed(2)}}~${{Number(sy.peak_bin.hi).toFixed(2)}}] (${{sy.peak_bin.pct}}%)</b></div>` +
     `<div style="display:flex;gap:3px;margin-top:6px;align-items:flex-end">${{bars}}</div>` +
     `<div class="mu" style="margin-top:4px">1/4 凯利仓位：该区间60日历史胜率≈${{kl.win_prob}}% · 赔率≈${{kl.odds_b}} → 全凯利 ${{(kl.full_kelly_pct||0)}}% → <b>1/4凯利推荐单槽上限 ${{kl.quarter_kelly_pct}}%</b>（建议 ${{ind.rec_shares}} 股 / ¥${{ind.rec_amt}}）｜ Han趋势 ${{ind.trend_score}}/5 · 20日MAX=${{ind.max20}}% · 异常换手=${{ind.abturn}}x</div>` +
@@ -24022,13 +24329,13 @@ function renderLadder() {{
       if (sellSh < 100 && k < nTr) continue;
       const estAmt = (sellSh * Number(px)).toFixed(0);
       const fee = (Math.max(5, sellSh * Number(px) * 0.0001) + sellSh * Number(px) * 0.0005).toFixed(2);
-      const col = isProfit ? '#ef4444' : '#22c55e';
+      const col = isProfit ? '#dc2626' : '#16a34a';
       const tag = k === nTr ? (isProfit ? '【全卖止盈】' : '【全卖止损】') : (isProfit ? '盈利分批卖' : '按比例减仓');
       out += `<tr><td style="color:${{col}};font-weight:700">${{tag}} #${{k}}</td>` +
         `<td style="color:${{col}}">${{pct>=0?'+':''}}${{pct.toFixed(2)}}%</td>` +
         `<td><b>${{px}}</b></td><td><b>${{sellSh}} 股</b> (累计${{(cumSh/shTot*100).toFixed(0)}}%)</td>` +
         `<td>¥${{estAmt}} (税费¥${{fee}})</td>` +
-        `<td><button style="background:#334155" onclick="copyTxt('${{px}}',this)">复制价</button> <button style="background:#334155" onclick="copyTxt('${{sellSh}}',this)">复制股数</button></td></tr>`;
+        `<td><button class="sec" onclick="copyTxt('${{px}}',this)">复制价</button> <button class="sec" onclick="copyTxt('${{sellSh}}',this)">复制股数</button></td></tr>`;
     }}
     return out;
   }}
@@ -24039,7 +24346,7 @@ function renderLadder() {{
     `<table><tr><th>亏损侧(按比例减仓)</th><th>跌幅</th><th>触发价</th><th>本批减股数</th><th>预计金额</th><th>抄单</th></tr>${{mkRows(false)}}</table></div>`;
 }}
 renderLadder();
-</script></body></html>"""
+</script></div></div></body></html>"""
 
 
 def _resolve_stock_code_from_text(text: str) -> Tuple[Optional[str], str]:

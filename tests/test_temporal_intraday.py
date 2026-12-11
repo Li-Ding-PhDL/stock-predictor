@@ -976,10 +976,10 @@ def test_exchange_routing_watchlist_and_batch_scan(monkeypatch):
     assert s.StockDataFetcher._exchange_market("002594") == ("0", "sz")
     assert s.StockDataFetcher._exchange_market("830001") == ("0", "bj")
 
-    # 补齐同花顺自选股(41只原池 + 002642/603169 + 20只2019~2026排位<10%低位股 = 63只个股 + 5只场内ETF)
-    for code in ("002531", "002086", "000980", "688037", "600715", "300324", "002594", "300750", "000678", "603466", "002642", "603169", "601238", "300070", "600009"):
+    # 补齐同花顺自选股 + 2019~2026排位<=10%低位扩池(累计113只个股 + 5只场内ETF = 118只)
+    for code in ("002531", "002086", "000980", "688037", "600715", "300324", "002594", "300750", "000678", "603466", "002642", "603169", "601238", "300070", "600009", "002007", "600038", "600155", "300144", "601966"):
         assert code in s.USER_WATCHLIST_CODES
-    assert len(s.USER_WATCHLIST_CODES) == 63 and len(set(s.USER_WATCHLIST_CODES)) == 63
+    assert len(s.USER_WATCHLIST_CODES) == 113 and len(set(s.USER_WATCHLIST_CODES)) == 113
     assert s.USER_ETF_CODES == ["159155", "520980", "159388", "158061", "588940"]
     assert s.StockDataFetcher._is_etf_code("158061") and s.StockDataFetcher._is_etf_code("520980")
 
@@ -1639,3 +1639,46 @@ def test_push_message_multichannel_and_short_history(monkeypatch):
         ("login", "2535444328@qq.com", "auth16"),
         ("send", "2535444328@qq.com", ["2535444328@qq.com", "987654321@qq.com"]),
     ]
+
+    # Verify daily trade ladder (buy-below, tiered sell-above 100-share lots, stop-sell-below)
+    lad = s._build_daily_trade_ladder(10.00, 1000, atr14=0.25)
+    assert lad["sell1_shares"] + lad["sell2_shares"] + lad["sell3_shares"] == 1000
+    assert lad["tp1_price"] == 10.6 and lad["tp2_price"] == 11.2 and lad["tp3_price"] == 11.8
+    assert lad["be_stop_price"] == 10.04 and lad["stop12_price"] == 8.8
+    assert "≥10.6(+6%)" in lad["sell_high_short"] and "<8.8(-12%)" in lad["sell_low_short"]
+
+    # Verify markdown push & RS5 Web HTML include ladder guidance + RS5 layout markers
+    sample_bn = {
+        "code": "002007", "name": "华兰生物", "current_price": 10.00, "pct_chg": -5.2, "rank_pct": 0.0,
+        "shares_1w": 1000, "est_amt_1w": 10000.0, "rt_fee_yuan": 15.0,
+        "stop_cat_price": 8.8, "stop_atr_price": 9.38, "be_target_price": 10.6, "be_stop_price": 10.04,
+        "trigger_5pct_price": 10.0, "gap_to_drop5_pct": 0.0, "shares_at_trig": 1000, "est_amt_at_trig": 10000.0,
+        "stop_atr_at_trig": 9.38, "stop_cat_at_trig": 8.8, "ladder_now": lad, "ladder_trig": lad,
+        "st_warn": "", "window_status": "尾盘可买",
+    }
+    rules_md = s.format_my_rules_markdown({
+        "as_of": "2026-12-11", "now_time": "14:35", "buy_now": [sample_bn], "watch_lt10": [sample_bn],
+        "sat_lt50": [], "sell_stocks": [], "fund_alerts": [], "surge_radar": [], "crash_alerts": [],
+        "market_guard": {}, "system_status": {"operating_mode": "正常", "rules_summary": "test", "quarter_label": "2026Q4", "quarter_pnl_pct": 0.0},
+        "disclaimer": "test",
+    })
+    assert "≤**10.0**买**1000股**" in rules_md and "≥10.6(+6%)" in rules_md and "8.8(-12%)" in rules_md
+
+    pos_md = s.format_price_pos_markdown({
+        "summary": {"as_of": "2026-12-11", "start": "2019-01-01", "n_scored": 1, "live_count": 1,
+                    "median_rank_pct": 0.0, "lt10_count": 1, "low_zone_count": 1, "high_zone_count": 0, "buckets": []},
+        "rows": [{"code": "002007", "name": "华兰生物", "rank_pct": 0.0, "rank_day": 1, "n_days": 1900,
+                  "current_price": 10.00, "pct_chg": -5.2, "min_price": 9.8, "max_price": 45.0, "short_history_note": ""}],
+        "disclaimer": "test",
+    })
+    assert "低于何时买(整手)" in pos_md and "高于何时阶梯卖(卖多少)" in pos_md and "低于何时止损卖" in pos_md
+
+    home_html = s._render_mobile_app_html()
+    assert "rs5-hdr" in home_html and "rs5-secbar" in home_html and "rs5-modbar" in home_html and "rs5-side" in home_html
+    rules_html = s.my_rules_report_html({
+        "as_of": "2026-12-11", "now_time": "14:35", "buy_now": [sample_bn], "watch_lt10": [],
+        "sat_lt50": [], "sell_stocks": [], "fund_alerts": [], "surge_radar": [], "crash_alerts": [],
+        "market_guard": {}, "system_status": {"operating_mode": "正常", "rules_summary": "test", "quarter_label": "2026Q4", "quarter_pnl_pct": 0.0},
+        "disclaimer": "test",
+    })
+    assert "rs5-hdr" in rules_html and "高于何时按阶梯卖多少" in rules_html and "低于 10.0 买 1000股" in rules_html
