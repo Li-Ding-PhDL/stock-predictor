@@ -1,22 +1,16 @@
 name: 每日选股与排位一键推送
 
-# 云端定时 + GitHub 网页一键触发（「Actions → 每日选股与排位一键推送 → Run workflow」）：
-# 1) 更新自选股票与场内 ETF 日线数据；
-# 2) 生成 2019~2026 股价历史排位指针（12 档分档 + <10% 极低位清单 + SVG 指针 HTML）；
-# 3) 运行避雷扫描、估值温度、严选超跌与 21 日横截面强弱，并写入 GitHub Actions 运行摘要页；
-# 4) 如已在仓库 Secrets 配置 PUSH_SPEC，同步推送到微信/手机（推荐无限/高配额免费方案突破 Server酱 5条/日限制）：
-#    - qqmail:QQ号:SMTP授权码 （配合微信官方「QQ邮箱提醒」每日无限免费微信弹窗）
-#    - wxpusher:AT_TOKEN@UID （微信服务号直推，免费 ~500-1000条/天）
-#    - pushplus:TOKEN （PushPlus 微信 200条/天）
-#    - ntfy:你的秘密主题名 （开源 ntfy App 零注册 ~250条/天）
-#    - 企业微信/钉钉/飞书群机器人 webhook（用 ; 可同时多路推送）
+# 云端定时（仅工作日 周一~周五 北京时间 09:30 / 12:30 / 14:35）+ GitHub 网页一键触发（「Actions → Run workflow」）：
+# 1) 先用北京时间门禁检查：仅周一~周五且北京时间 09:00~16:30 允许定时触发，防止 GitHub cron 排队延迟到夜间/周末误发邮件；
+# 2) 生成 2019~2026 股价历史排位指针（12 档分档）、近 6 年股价频率表与每日可买阶梯止盈清单；
+# 3) 自动排除 A 股法定节假日休市日后，通过 PUSH_SPEC 推送到你和同学的 QQ 邮箱（微信「QQ邮箱提醒」）。
 # ⚠ 所有测算仅作研究参考，不构成买卖信号或投资建议、盈亏自负。
 
 on:
   schedule:
-    - cron: "30 1 * * *"           # UTC 01:30 = 北京 09:30（每天上午）
-    - cron: "30 4 * * *"           # UTC 04:30 = 北京 12:30（每天中午）
-    - cron: "35 6 * * *"           # UTC 06:35 = 北京 14:35（每天下午尾盘前）
+    - cron: "30 1 * * 1-5"         # UTC 01:30 = 北京 09:30（仅周一~周五）
+    - cron: "30 4 * * 1-5"         # UTC 04:30 = 北京 12:30（仅周一~周五）
+    - cron: "35 6 * * 1-5"         # UTC 06:35 = 北京 14:35（仅周一~周五）
   workflow_dispatch:
     inputs:
       mode:
@@ -45,18 +39,71 @@ jobs:
   push-signal:
     runs-on: ubuntu-latest
     steps:
+      - name: 工作日与北京时间门禁（防止 GitHub 队列延迟到夜间或周末推送）
+        id: gate
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" != "schedule" ]; then
+            echo "手动触发(workflow_dispatch)，直接放行。"
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          DOW=$(TZ='Asia/Shanghai' date +%u)
+          HHMM=$(TZ='Asia/Shanghai' date +%H%M)
+          BJT=$(TZ='Asia/Shanghai' date '+%Y-%m-%d %H:%M:%S')
+          echo "当前北京时间: $BJT (星期$DOW)"
+          if [ "$DOW" -gt 5 ]; then
+            echo "非工作日（周六/周日），跳过本次定时推送。"
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if (( 10#$HHMM < 900 || 10#$HHMM > 1630 )); then
+            echo "GitHub 定时队列延迟到了夜间/非交易时段 ($HHMM)，跳过推送以防夜间打扰。"
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "run=true" >> "$GITHUB_OUTPUT"
+
       - uses: actions/checkout@v4
+        if: steps.gate.outputs.run == 'true'
       - uses: actions/setup-python@v5
+        if: steps.gate.outputs.run == 'true'
         with:
           python-version: "3.12"
+          cache: "pip"
       - name: 安装依赖
+        if: steps.gate.outputs.run == 'true'
         run: |
           python -m pip install --upgrade pip
           pip install numpy pandas scipy scikit-learn matplotlib requests baostock akshare
-      - name: 更新自选数据到最新 (baostock，境外偶尔限流不阻断)
-        run: python stock_predictor.py --cli --update-data --global-scope mine
-        continue-on-error: true
-      - name: 计算 2019~2026 股价历史排位指针（12档）与风险体检并推送
+
+      - name: 检查 A 股法定节假日（休市日自动跳过推送）
+        id: holiday
+        if: steps.gate.outputs.run == 'true'
+        run: |
+          if [ "${{ github.event_name }}" != "schedule" ]; then
+            echo "push_ok=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          python - << 'PY'
+          import datetime as dt, os, zoneinfo
+          today_s = dt.datetime.now(zoneinfo.ZoneInfo("Asia/Shanghai")).strftime("%Y-%m-%d")
+          is_holiday = False
+          try:
+              import akshare as ak
+              df = ak.tool_trade_date_hist_sina()
+              dates = {str(x)[:10] for x in df["trade_date"].tolist()}
+              if dates and min(dates) <= today_s <= max(dates):
+                  is_holiday = today_s not in dates
+          except Exception as exc:
+              print("交易日历校验跳过:", exc)
+          print(f"today={today_s} is_holiday={is_holiday}")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              fh.write(f"push_ok={'false' if is_holiday else 'true'}\n")
+          PY
+
+      - name: 计算 2019~2026 股价历史排位指针、6年频率与每日可买阶梯清单并推送
+        if: steps.gate.outputs.run == 'true' && steps.holiday.outputs.push_ok == 'true'
         env:
           STOCK_LOCAL_DATA_ROOT: ${{ github.workspace }}/data_updated
           PUSH_SPEC: ${{ secrets.PUSH_SPEC }}
@@ -66,10 +113,16 @@ jobs:
         run: |
           PUSH="$PUSH_SPEC"
           if [ -z "$PUSH" ] && [ -n "$PUSHPLUS_TOKEN" ]; then PUSH="pushplus:${PUSHPLUS_TOKEN}"; fi
-          PUSH_ARGS=""
-          if [ -n "$PUSH" ]; then PUSH_ARGS="--push $PUSH"; fi
+          mkdir -p reports
 
           if [ "$RUN_MODE" = "all" ] || [ "$RUN_MODE" = "price_pos" ]; then
+            echo ">>> [1c] 扫描每日可买清单与买卖阶梯..."
+            python stock_predictor.py --my-rules --global-scope mine --price-start "$PRICE_START" --rules-md reports/每日可买清单_最新.md --rules-html 每日可买清单.html ${PUSH:+--push "$PUSH"} || true
+            if [ -f reports/每日可买清单_最新.md ]; then
+              cat reports/每日可买清单_最新.md >> "$GITHUB_STEP_SUMMARY"
+              echo "" >> "$GITHUB_STEP_SUMMARY"
+            fi
+
             echo ">>> [1] 运行 2019~2026 股价历史排位指针..."
             python stock_predictor.py --price-pos --global-scope mine --price-start "$PRICE_START" --price-md price_pos_summary.md ${PUSH:+--push "$PUSH"} || true
             if [ -f price_pos_summary.md ]; then
@@ -79,8 +132,7 @@ jobs:
           fi
 
           if [ "$RUN_MODE" = "all" ] || [ "$RUN_MODE" = "price_freq" ]; then
-            echo ">>> [1b] 基于已预计算6年基线增量重算今日现价范围（6年股价频率表）..."
-            mkdir -p reports
+            echo ">>> [1b] 基于6年基线重算今日现价范围（6年股价频率表）..."
             python stock_predictor.py --price-freq --global-scope mine --freq-md reports/6年股价频率表_最新.md ${PUSH:+--push "$PUSH"} || true
             if [ -f reports/6年股价频率表_最新.md ]; then
               cat reports/6年股价频率表_最新.md >> "$GITHUB_STEP_SUMMARY"
@@ -88,36 +140,29 @@ jobs:
             fi
           fi
 
-          if [ "$RUN_MODE" = "all" ] || [ "$RUN_MODE" = "price_pos" ]; then
-            echo ">>> [1c] 扫描个人买卖规则（2019排位<10%+当日跌>=5%可买入清单、1万整手、基金+5%/+10%止盈）..."
-            mkdir -p reports
-            python stock_predictor.py --my-rules --global-scope mine --price-start "$PRICE_START" --rules-md reports/每日可买清单_最新.md --rules-html 每日可买清单.html ${PUSH:+--push "$PUSH"} || true
-            if [ -f reports/每日可买清单_最新.md ]; then
-              cat reports/每日可买清单_最新.md >> "$GITHUB_STEP_SUMMARY"
-              echo "" >> "$GITHUB_STEP_SUMMARY"
-            fi
-          fi
-
           if [ "$RUN_MODE" = "all" ] || [ "$RUN_MODE" = "dip" ]; then
-            echo ">>> [2] 运行避雷扫描 + 估值体检..."
+            echo ">>> [2] 运行避雷扫描与估值温度（写入摘要，不额外重复发邮件）..."
             {
               echo "## 🛡️ 避雷扫描与估值温度（摘要）"
               echo '```text'
               python stock_predictor.py --avoid-scan --global-scope mine | tail -n 18 || true
               echo '```'
             } >> "$GITHUB_STEP_SUMMARY"
-            echo ">>> [3] 运行严格超跌信号..."
-            if [ -n "$PUSH" ]; then
-              python stock_predictor.py --cli --dip-daily --dip-multi --dip-news --global-scope mine --push "$PUSH" | tee dip_summary.txt || true
-            else
-              python stock_predictor.py --cli --dip-daily --dip-multi --dip-news --global-scope mine | tee dip_summary.txt || true
-            fi
-            if [ -f dip_summary.txt ]; then
-              cat dip_summary.txt >> "$GITHUB_STEP_SUMMARY"
+            if [ "$RUN_MODE" = "dip" ]; then
+              python stock_predictor.py --cli --dip-daily --dip-multi --dip-news --global-scope mine ${PUSH:+--push "$PUSH"} | tee dip_summary.txt || true
+              if [ -f dip_summary.txt ]; then
+                cat dip_summary.txt >> "$GITHUB_STEP_SUMMARY"
+              fi
             fi
           fi
-      - name: 自动把今日最新 6 年股价频率表与每日可买清单提交回仓库（打开 GitHub 即可一目了然）
-        if: github.event.inputs.mode != 'dip'
+
+      - name: 更新自选日线数据到最新（收市数据归档）
+        if: steps.gate.outputs.run == 'true' && steps.holiday.outputs.push_ok == 'true'
+        run: python stock_predictor.py --cli --update-data --global-scope mine
+        continue-on-error: true
+
+      - name: 自动把今日最新 6 年股价频率表与每日可买清单提交回仓库
+        if: steps.gate.outputs.run == 'true' && steps.holiday.outputs.push_ok == 'true' && github.event.inputs.mode != 'dip'
         continue-on-error: true
         run: |
           git config user.name "github-actions[bot]"
@@ -126,7 +171,9 @@ jobs:
             [ -f "$f" ] && git add "$f"
           done
           git diff --cached --quiet || (git commit -m "chore: daily 6y freq & buyable watchlist [skip ci]" && git push)
-      - name: 上传指针大图与每日信号 HTML（Actions 页面可直接下载打开）
+
+      - name: 上传指针大图与每日信号 HTML
+        if: steps.gate.outputs.run == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: daily-stock-reports
