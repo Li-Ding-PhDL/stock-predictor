@@ -1684,6 +1684,7 @@ def test_push_message_multichannel_and_short_history(monkeypatch):
     assert "rs5-hdr" in rules_html and "高于何时按阶梯卖多少" in rules_html and "低于 10.0 买 1000股" in rules_html
 
     # Verify daily_push workday & daytime window guard (blocks weekends & evenings)
+    import datetime as dt
     import daily_push as dp
     assert dp._is_allowed_push_window(dt.datetime(2026, 12, 11, 9, 30), check_calendar=False)[0] is True
     assert dp._is_allowed_push_window(dt.datetime(2026, 12, 11, 14, 35), check_calendar=False)[0] is True
