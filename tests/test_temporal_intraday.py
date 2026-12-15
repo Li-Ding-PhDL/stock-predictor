@@ -1688,6 +1688,7 @@ def test_push_message_multichannel_and_short_history(monkeypatch):
     import daily_push as dp
     assert dp._is_allowed_push_window(dt.datetime(2026, 12, 11, 9, 30), check_calendar=False)[0] is True
     assert dp._is_allowed_push_window(dt.datetime(2026, 12, 11, 14, 35), check_calendar=False)[0] is True
+    assert dp._is_allowed_push_window(dt.datetime(2026, 12, 11, 14, 50), check_calendar=False)[0] is True
     assert dp._is_allowed_push_window(dt.datetime(2026, 12, 11, 19, 30), check_calendar=False)[0] is False
     assert dp._is_allowed_push_window(dt.datetime(2026, 12, 12, 12, 30), check_calendar=False)[0] is False
     assert dp._is_allowed_push_window(dt.datetime(2026, 12, 13, 9, 30), check_calendar=False)[0] is False

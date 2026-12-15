@@ -8904,7 +8904,7 @@ def _rs5_web_header(active_sec: int, breadcrumb: str, token_qs: str = "", sideba
     <a class="rs5-mod {"active" if active_sec == 2 else ""}" href="/my_rules{token_qs}">模块B：80/20保本与阶梯买卖点</a>
     <a class="rs5-mod {"active" if active_sec in (3,4,5,6) else ""}" href="/price_pos{token_qs}">模块C：排位榜单与导出报告</a>
   </div>
-  <div class="rs5-dsbadge">当前股票池：<b>自选{n_eq}股 + {n_etf}ETF</b> ｜ <span id="rs5PushMsg">QQ邮箱自动推: 09:30 / 12:30 / 14:35</span></div>
+  <div class="rs5-dsbadge">当前股票池：<b>自选{n_eq}股 + {n_etf}ETF</b> ｜ <span id="rs5PushMsg">QQ邮箱自动推: 09:30 / 12:30 / 14:35 / 14:50</span></div>
 </div>
 <div class="rs5-crumb">
   <span><b>{breadcrumb}</b></span>
@@ -12326,7 +12326,7 @@ if HAS_PYSIDE6:
             title_col.setSpacing(2)
             t_lbl = QLabel("📊 一键式量化与保本交易平台 | StockPredictor RS5")
             t_lbl.setStyleSheet("font-size:16px; font-weight:800; color:#ffffff;")
-            s_lbl = QLabel(f"自选池: {len(USER_WATCHLIST_CODES)}只个股 + {len(USER_ETF_CODES)}只ETF（2019~2026排位排序 · QQ邮箱自动推 09:30 / 12:30 / 14:35）")
+            s_lbl = QLabel(f"自选池: {len(USER_WATCHLIST_CODES)}只个股 + {len(USER_ETF_CODES)}只ETF（2019~2026排位排序 · QQ邮箱自动推 09:30 / 12:30 / 14:35 / 14:50）")
             s_lbl.setStyleSheet("font-size:11px; color:#cbd5e1;")
             title_col.addWidget(t_lbl)
             title_col.addWidget(s_lbl)
