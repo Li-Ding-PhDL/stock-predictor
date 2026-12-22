@@ -19567,6 +19567,26 @@ def update_daily_dataset(codes: List[str], out_root: str = UPDATED_DATA_ROOT,
     try:
         if getattr(lg, "error_code", "0") != "0":
             log(f"baostock 登录失败: {getattr(lg,'error_msg','')}"); return {"updated": 0, "skipped": len(codes), "out_root": out_root}
+        # Fast-path: when incremental=True, check index sh.000001 latest settled date once; if baostock has no newer day than CSVs, skip loop in <1s
+        if incremental:
+            try:
+                sample_dates = []
+                for sc in [c.strip() for c in codes if c.strip() and not StockDataFetcher._is_etf_code(c)][:5]:
+                    sp_p = os.path.join(out_dir, f"{sc}.csv")
+                    if os.path.exists(sp_p):
+                        sd = pd.read_csv(sp_p, dtype=str, usecols=["日期"])
+                        if len(sd):
+                            sample_dates.append(str(sd["日期"].iloc[-1])[:10])
+                if len(sample_dates) >= 3:
+                    min_sample_d = min(sample_dates)
+                    idx_rs = _query_bs("sh.000001", min_sample_d, end)
+                    if len(idx_rs):
+                        bs_latest = str(idx_rs["date"].dt.strftime("%Y-%m-%d").max())
+                        if bs_latest <= min_sample_d:
+                            log(f"增量检查：本地已与 baostock 最新日线({bs_latest})同步，跳过全池重复拉取。")
+                            return {"updated": 0, "skipped": len(codes), "out_root": out_root, "latest": bs_latest}
+            except Exception:
+                pass
         for i, code in enumerate([c.strip() for c in codes if c.strip()], 1):
             try:
                 c = code
