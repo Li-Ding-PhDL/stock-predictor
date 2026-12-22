@@ -17,6 +17,10 @@ os.makedirs(os.path.join(BASE, "reports"), exist_ok=True)
 COMMANDS = [
     [
         sys.executable, "stock_predictor.py",
+        "--update-data", "--incremental", "--global-scope", "mine",
+    ],
+    [
+        sys.executable, "stock_predictor.py",
         "--my-rules", "--global-scope", "mine", "--price-start", "20190101",
         "--rules-md", "reports/每日可买清单_最新.md",
         "--rules-html", "每日可买清单.html",

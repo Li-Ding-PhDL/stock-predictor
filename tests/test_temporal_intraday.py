@@ -1404,18 +1404,22 @@ def test_kalman_kelly_agent_desk_and_math_backtest(tmp_path, monkeypatch):
 
 
 def test_my_trading_rules_buy_sell_funds_and_web(tmp_path, monkeypatch):
-    """验证个人买卖规则：2019排位<10%+跌>=5%每日可买清单、1万整手5元佣金、<10%候补触发价、基金1500/2500(+5%/+10%止盈)及 /my_rules 接口。"""
+    """验证个人买卖规则：三大低吸买点(6年内最低 / 5%区间连跌>=5天 / <10%池10日内跌>=6天)、1万整手、基金1500/2500及 /my_rules 接口。"""
     csv_dir = tmp_path / "每只股票一个文件" / "前复权"
     csv_dir.mkdir(parents=True)
-    dates = pd.date_range("2020-01-02", periods=10, freq="B")
-    # 000001 (rank 0%, down -6% today -> buy_now); 000002 (rank 0%, flat 0% today -> watch_lt10)
+    dates = pd.date_range("2020-01-02", periods=12, freq="B")
+    # 000001 (6年内最低: 9.40 <= 10.0 -> buy_now); 000002 (<10%低位8.3%但10.05 > 10.0且未连跌5天 -> watch_lt10)
+    # 000006 (5%区间内连跌5天 -> buy_now)
+    # 000007 (10个交易日内跌>=6天且在<10%池 -> buy_now)
     for code, nm, cl_arr in [
-        ("000001", "极低暴跌股", [10.0, 11.0, 12.0, 13.0, 14.0, 15.0, 16.0, 17.0, 18.0, 20.0]),
-        ("000002", "极低候补股", [10.0, 11.0, 12.0, 13.0, 14.0, 15.0, 16.0, 17.0, 18.0, 20.0]),
+        ("000001", "极低暴跌股", [10.0, 10.2, 11.0, 12.0, 13.0, 14.0, 15.0, 16.0, 17.0, 18.0, 19.0, 20.0]),
+        ("000002", "极低候补股", [10.0, 10.2, 11.0, 12.0, 13.0, 14.0, 15.0, 16.0, 17.0, 18.0, 19.0, 20.0]),
+        ("000006", "连跌五天股", [20.0, 20.0, 20.0, 20.0, 20.0, 20.0, 20.0, 11.0, 10.8, 10.6, 10.4, 10.2]),
+        ("000007", "十日跌六天", [20.0, 20.0, 20.0, 19.5, 19.0, 19.2, 18.5, 18.0, 18.2, 17.5, 17.0, 16.5]),
     ]:
         pd.DataFrame({
             "日期": list(dates.strftime("%Y-%m-%d")), "代码": code, "名称": nm,
-            "收盘价": cl_arr, "退市时间": ["-"] * 10,
+            "收盘价": cl_arr, "退市时间": ["-"] * 12,
         }).to_csv(csv_dir / f"{code}.csv", index=False, encoding="utf-8-sig")
 
     monkeypatch.setenv("STOCK_LOCAL_DATA_ROOT", str(tmp_path))
@@ -1431,7 +1435,9 @@ def test_my_trading_rules_buy_sell_funds_and_web(tmp_path, monkeypatch):
         lambda codes, include_indices=False: {
             "quotes": {
                 "000001": {"code": "000001", "name": "极低暴跌股", "price": 9.40, "pct": -6.0, "received_at": "2026-12-07 14:45"},
-                "000002": {"code": "000002", "name": "极低候补股", "price": 9.90, "pct": -1.0, "received_at": "2026-12-07 14:45"},
+                "000002": {"code": "000002", "name": "极低候补股", "price": 10.05, "pct": -1.0, "received_at": "2026-12-07 14:45"},
+                "000006": {"code": "000006", "name": "连跌五天股", "price": 10.10, "pct": -0.98, "received_at": "2026-12-07 14:45"},
+                "000007": {"code": "000007", "name": "十日跌六天", "price": 16.40, "pct": -0.61, "received_at": "2026-12-07 14:45"},
             }
         }
     ))
@@ -1441,15 +1447,18 @@ def test_my_trading_rules_buy_sell_funds_and_web(tmp_path, monkeypatch):
     s.update_my_rules_state({"action": "upsert_fund", "code": "000002F", "name": "大涨基", "tier": "bull", "invested": 2000, "cost_nav": 1.0, "cur_nav": 1.11, "held_7d_plus": True})
     s.update_my_rules_state({"action": "add_stock_lot", "code": "000001", "name": "极低暴跌股", "buy_price": 9.0, "shares": 1100, "buy_date": "2026-12-01"})
 
-    rep = s.evaluate_my_trading_rules(codes=["000001", "000002"], use_live=True, include_market_guard=False)
-    assert len(rep["buy_now"]) == 1 and rep["buy_now"][0]["code"] == "000001"
+    rep = s.evaluate_my_trading_rules(codes=["000001", "000002", "000006", "000007"], use_live=True, include_market_guard=False)
+    bn_map = {x["code"]: x for x in rep["buy_now"]}
+    assert set(bn_map.keys()) == {"000001", "000006", "000007"}
+    assert bn_map["000001"]["is_min_6y"] is True
+    assert bn_map["000006"]["is_rk5_streak5"] is True and bn_map["000006"]["down_streak"] >= 5
+    assert bn_map["000007"]["is_10d_down6"] is True and bn_map["000007"]["down_days_10"] >= 6
     # 9.40 * 1100 = 10,340 (closest 100-share lot to 10,000)
-    assert rep["buy_now"][0]["shares_1w"] == 1100
-    assert rep["buy_now"][0]["stop_atr_price"] < 9.40
-    assert rep["buy_now"][0]["stop_cat_price"] == round(9.40 * 0.88, 2)
+    assert bn_map["000001"]["shares_1w"] == 1100
+    assert bn_map["000001"]["stop_atr_price"] < 9.40
+    assert bn_map["000001"]["stop_cat_price"] == round(9.40 * 0.88, 2)
     assert len(rep["watch_lt10"]) == 1 and rep["watch_lt10"][0]["code"] == "000002"
-    # prev = 9.90 / 0.99 = 10.0 -> -5% trigger price = 9.50
-    assert rep["watch_lt10"][0]["trigger_5pct_price"] == 9.50
+    assert rep["watch_lt10"][0]["trigger_6y_min_price"] == 10.00
 
     flags = {f["code"]: f for f in rep["fund_alerts"]}
     assert flags["000001F"]["remaining_yuan"] == 500.0 and flags["000001F"]["sell_flag"] == "CAN_SELL_5"

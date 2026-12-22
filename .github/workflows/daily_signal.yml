@@ -103,6 +103,11 @@ jobs:
               fh.write(f"push_ok={'false' if is_holiday else 'true'}\n")
           PY
 
+      - name: 先增量同步自选近10日与6年前复权日线（供6年最低/连跌5天/10日跌6天精准判定）
+        if: steps.gate.outputs.run == 'true' && steps.holiday.outputs.push_ok == 'true'
+        run: python stock_predictor.py --cli --update-data --incremental --global-scope mine
+        continue-on-error: true
+
       - name: 计算 2019~2026 股价历史排位指针、6年频率与每日可买阶梯清单并推送
         if: steps.gate.outputs.run == 'true' && steps.holiday.outputs.push_ok == 'true'
         env:

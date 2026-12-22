@@ -8986,7 +8986,7 @@ def _render_mobile_app_html(token_qs: str = "") -> str:
       <button class="sec" onclick="forceRefresh()">立即刷新</button>
     </div>
     <div style="margin-top:8px;padding:7px 10px;background:#f0fdf4;border:1px solid #86efac;border-radius:6px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;font-size:12px">
-      <span>🛡️ <b>保本优先·盈利为辅体系</b>：<b style="color:#1d4ed8">80%核心(&lt;10%跌≥5%)</b> + <b style="color:#b45309">20%卫星(10~50%跌≥3%,大盘MA20开关)</b> ｜ 阶梯卖：+6%卖半保本 / +12%再减 / 追踪跑</span>
+      <span>🛡️ <b>保本优先·盈利为辅体系</b>：<b style="color:#1d4ed8">80%核心(6年最低 / 5%连跌≥5天 / 10日跌≥6天)</b> + <b style="color:#b45309">20%卫星(10~50%回调,大盘MA20开关)</b> ｜ 阶梯卖：+6%卖半保本 / +12%再减 / 追踪跑</span>
       <div style="display:flex;gap:6px">
         <a href="/my_rules{token_qs}#qaBox" class="btn" style="background:#6d28d9">💬策略问答↗</a>
         <a href="/my_rules{token_qs}" class="btn" style="background:#1e6f50">打开阶梯买卖总控台↗</a>
@@ -15655,18 +15655,20 @@ if HAS_PYSIDE6:
                     f"核心 {sy.get('core_slots_used', 0)}/4 · 卫星 {sy.get('sat_slots_used', 0)}/1 · {mg_s}"
                 )
                 core_rows = [
-                    ["🟢 满足可买", x["code"], x["name"], str(x["current_price"]), f"{x['pct_chg']:+.2f}%",
+                    [x.get("hit_badge") or "🟢 满足可买", x["code"], x["name"], str(x["current_price"]), f"{x['pct_chg']:+.2f}%",
                      f"{x['rank_pct']:.1f}%", f"{x['shares_1w']}股(¥{x['est_amt_1w']:.0f})",
                      f"5天底{x['stop_cat_price']} / 过5天{x['stop_atr_price']}", f"+6%={x.get('be_target_price','-')}→保{x.get('be_stop_price','-')}", x["st_warn"] or x["window_status"]]
                     for x in bn
                 ] + [
                     ["🟡 低位候补", x["code"], x["name"], str(x["current_price"]),
                      f"{x['pct_chg']:+.2f}%" if x["pct_chg"] is not None else "--",
-                     f"{x['rank_pct']:.1f}%", f"{x['shares_at_trig']}股(触发{x['trigger_5pct_price']})",
-                     f"5天底{x['stop_cat_at_trig']} / 过5天{x['stop_atr_at_trig']}", f"距-5%差{x['gap_to_drop5_pct']:+.2f}%", x["st_warn"] or "待跌够5%"]
+                     f"{x['rank_pct']:.1f}%", f"{x['shares_at_trig']}股(6年低≤{x.get('trigger_6y_min_price', x.get('trigger_5pct_price'))})",
+                     f"5天底{x['stop_cat_at_trig']} / 过5天{x['stop_atr_at_trig']}",
+                     f"差6年低{x.get('dist_to_min6y_pct',0):+.2f}% · 连跌{x.get('down_streak',0)}/5 · 10日跌{x.get('down_days_10',0)}/6",
+                     x["st_warn"] or "待6年低/5%连跌5/10日跌6"]
                     for x in wl
                 ]
-                self._fill_mr_table("core", ["状态", "代码", "名称", "现价", "今日涨跌", "排位%", "1万整手", "止损(5天底/ATR)", "+6%保本触发", "提示"], core_rows)
+                self._fill_mr_table("core", ["状态/条件", "代码", "名称", "现价", "今日涨跌", "排位%", "1万整手", "止损(5天底/ATR)", "触发距离 / +6%保本", "提示"], core_rows)
                 sat_rows = [
                     ["🟢 解锁" if x["unlocked"] else "🔒 锁闭", x["code"], x["name"], str(x["current_price"]),
                      f"{x['pct_chg']:+.2f}%", f"{x['rank_pct']:.1f}%", "是(>MA60)" if x["above_ma60"] else "否",
@@ -19508,21 +19510,58 @@ UPDATED_DATA_ROOT = os.path.join(BASE_DIR, "data_updated")   # 抓取整理后�
 
 def update_daily_dataset(codes: List[str], out_root: str = UPDATED_DATA_ROOT,
                          start: str = "20180101", bypass_proxy: bool = True,
+                         incremental: bool = False,
                          progress_cb: Optional[Callable[[str], None]] = None) -> Dict[str, Any]:
     """抓取整理『最新每日数据』——借鉴 Sequoia-X：改用 **baostock**(免费/无限流/无需注册/绕开东方财富反爬)
     拉**全历史前复权**日线(含 换手率/涨跌幅/peTTM/pbMRQ/psTTM)，按数据集所需字段(股票4.14 同格式)
-    重建整段写到 out_root/每只股票一个文件/前复权/<代码>.csv(不拼接、无接缝，数据到最新交易日)。
-    名称/行业沿用本地历史(若有)。baostock 缺失/失败时跳过(降级，红线#5)。
-    用法：跑完设 STOCK_LOCAL_DATA_ROOT 指向 out_root，选股/预测即用最新数据。"""
+    重建整段写到 out_root/每只股票一个文件/前复权/<代码>.csv；incremental=True 时仅补抓缺失尾部并用重叠日校对除权除息。"""
     log = progress_cb or (lambda m: None)
     if not HAS_BAOSTOCK:
         log("未安装 baostock（pip install baostock），无法更新。"); return {"updated": 0, "skipped": len(codes), "out_root": out_root}
     import baostock as bs
     hist_root = StockDataFetcher._resolve_local_root()
-    os.makedirs(os.path.join(out_root, "每只股票一个文件", "前复权"), exist_ok=True)
+    out_dir = os.path.join(out_root, "每只股票一个文件", "前复权")
+    os.makedirs(out_dir, exist_ok=True)
     end = dt.date.today().strftime("%Y-%m-%d")
     sdash = f"{start[0:4]}-{start[4:6]}-{start[6:8]}" if len(start) == 8 else start
     fields = "date,open,high,low,close,preclose,volume,amount,turn,pctChg,peTTM,psTTM,pbMRQ,isST"
+
+    def _build_csv_df(d_raw: pd.DataFrame, code: str, name: str, ind: str) -> pd.DataFrame:
+        cl = d_raw["close"]
+        return pd.DataFrame({
+            "日期": d_raw["date"].dt.strftime("%Y-%m-%d"), "代码": code, "名称": name, "所属行业": ind,
+            "开盘价": d_raw["open"], "最高价": d_raw["high"], "最低价": d_raw["low"], "收盘价": d_raw["close"],
+            "前收盘价": d_raw["preclose"], "成交量（股）": d_raw["volume"], "成交额（元）": d_raw["amount"],
+            "换手率": d_raw["turn"], "涨幅%": d_raw["pctChg"],
+            "振幅%": (d_raw["high"] - d_raw["low"]) / (d_raw["preclose"] + 1e-9) * 100,
+            "是否ST": d_raw["isST"].map(lambda x: "是" if str(x) == "1" else "否"),
+            "量比": (d_raw["volume"] / (d_raw["volume"].rolling(5).mean() + 1e-9)).round(3),
+            "3日涨幅%": (cl / cl.shift(3) - 1) * 100, "6日涨幅%": (cl / cl.shift(6) - 1) * 100,
+            "10日涨幅%": (cl / cl.shift(10) - 1) * 100,
+            "总市值（元）": np.nan, "流通市值（元）": np.nan,
+            "滚动市盈率": d_raw["peTTM"], "市净率": d_raw["pbMRQ"], "滚动市销率": d_raw["psTTM"],
+            "5日线": cl.rolling(5).mean().round(3), "10日线": cl.rolling(10).mean().round(3),
+            "20日线": cl.rolling(20).mean().round(3), "30日线": cl.rolling(30).mean().round(3),
+            "60日线": cl.rolling(60).mean().round(3), "120日线": cl.rolling(120).mean().round(3),
+            "250日线": cl.rolling(250).mean().round(3),
+            "上市时间": "-", "退市时间": "-",
+        })
+
+    def _query_bs(bs_code: str, q_start: str, q_end: str) -> pd.DataFrame:
+        rs = bs.query_history_k_data_plus(bs_code, fields, start_date=q_start, end_date=q_end,
+                                          frequency="d", adjustflag="2")
+        rows = []
+        while rs.next():
+            rows.append(rs.get_row_data())
+        if not rows:
+            return pd.DataFrame()
+        d = pd.DataFrame(rows, columns=rs.fields)
+        d["date"] = pd.to_datetime(d["date"], errors="coerce")
+        for col in ("open", "high", "low", "close", "preclose", "volume", "amount",
+                    "turn", "pctChg", "peTTM", "psTTM", "pbMRQ"):
+            d[col] = pd.to_numeric(d[col], errors="coerce")
+        return d.dropna(subset=["date", "close"]).sort_values("date").reset_index(drop=True)
+
     ok, skip = 0, 0
     lg = bs.login()
     try:
@@ -19531,19 +19570,61 @@ def update_daily_dataset(codes: List[str], out_root: str = UPDATED_DATA_ROOT,
         for i, code in enumerate([c.strip() for c in codes if c.strip()], 1):
             try:
                 c = code
+                outp = os.path.join(out_dir, f"{code}.csv")
+                name, ind = STOCK_NAME_OVERRIDES.get(code, code), ("ETF" if StockDataFetcher._is_etf_code(code) else "")
+                if hist_root:
+                    hp = StockDataFetcher._local_csv_path(code, "qfq", hist_root)
+                    if os.path.exists(hp):
+                        try:
+                            h = pd.read_csv(hp, dtype=str, nrows=1)
+                            hh = pd.read_csv(hp, dtype=str, usecols=[col for col in ["名称", "所属行业"] if col in h.columns])
+                            if "名称" in hh.columns and len(hh): name = str(hh["名称"].iloc[-1])
+                            if "所属行业" in hh.columns and len(hh): ind = str(hh["所属行业"].iloc[-1])
+                        except Exception:
+                            pass
                 bs_code = f"sh.{c}" if c.startswith("6") else (f"bj.{c}" if c.startswith(("4", "8")) else f"sz.{c}")
-                rs = bs.query_history_k_data_plus(bs_code, fields, start_date=sdash, end_date=end,
-                                                  frequency="d", adjustflag="2")   # 2=前复权
-                rows = []
-                while rs.next():
-                    rows.append(rs.get_row_data())
-                if rows:
-                    d = pd.DataFrame(rows, columns=rs.fields)
-                    d["date"] = pd.to_datetime(d["date"], errors="coerce")
-                    for col in ("open", "high", "low", "close", "preclose", "volume", "amount",
-                                "turn", "pctChg", "peTTM", "psTTM", "pbMRQ"):
-                        d[col] = pd.to_numeric(d[col], errors="coerce")
-                elif StockDataFetcher._is_etf_code(c) and HAS_AKSHARE:
+                if incremental and (not StockDataFetcher._is_etf_code(c)) and os.path.exists(outp):
+                    try:
+                        ex = pd.read_csv(outp, dtype=str)
+                        if len(ex) >= 5 and "日期" in ex.columns and "收盘价" in ex.columns:
+                            ex_dates = ex["日期"].astype(str).str[:10]
+                            last_d = str(ex_dates.max())
+                            if last_d >= end:
+                                ok += 1
+                                continue
+                            tail_d = _query_bs(bs_code, last_d, end)
+                            if len(tail_d) > 0:
+                                tail_ds = tail_d["date"].dt.strftime("%Y-%m-%d")
+                                ov_t = tail_d[tail_ds == last_d]
+                                ov_e = pd.to_numeric(ex.loc[ex_dates == last_d, "收盘价"], errors="coerce")
+                                split_ok = False
+                                if len(ov_t) and len(ov_e) and float(ov_e.iloc[-1]) > 0:
+                                    split_ok = abs(float(ov_t["close"].iloc[-1]) / float(ov_e.iloc[-1]) - 1.0) <= 0.005
+                                if split_ok:
+                                    new_rows = tail_d[tail_ds > last_d].copy()
+                                    if len(new_rows) == 0:
+                                        ok += 1
+                                        continue
+                                    new_df = _build_csv_df(new_rows, code, name, ind)
+                                    merged = pd.concat([ex, new_df.astype(str)], ignore_index=True)
+                                    merged = merged.drop_duplicates(subset=["日期"], keep="last").sort_values("日期").reset_index(drop=True)
+                                    cl_s = pd.to_numeric(merged["收盘价"], errors="coerce")
+                                    vol_s = pd.to_numeric(merged["成交量（股）"], errors="coerce")
+                                    merged["量比"] = (vol_s / (vol_s.rolling(5).mean() + 1e-9)).round(3)
+                                    merged["3日涨幅%"] = ((cl_s / cl_s.shift(3) - 1) * 100).round(6)
+                                    merged["6日涨幅%"] = ((cl_s / cl_s.shift(6) - 1) * 100).round(6)
+                                    merged["10日涨幅%"] = ((cl_s / cl_s.shift(10) - 1) * 100).round(6)
+                                    for mw, mcol in [(5, "5日线"), (10, "10日线"), (20, "20日线"), (30, "30日线"), (60, "60日线"), (120, "120日线"), (250, "250日线")]:
+                                        merged[mcol] = cl_s.rolling(mw).mean().round(3)
+                                    merged.to_csv(outp, index=False, encoding="utf-8-sig")
+                                    ok += 1
+                                    log(f"[{i}/{len(codes)}] {code} {name}：增量+{len(new_rows)}日 → 最新 {merged['日期'].iloc[-1]}")
+                                    continue
+                    except Exception:
+                        pass
+
+                d = _query_bs(bs_code, sdash, end)
+                if len(d) == 0 and StockDataFetcher._is_etf_code(c) and HAS_AKSHARE:
                     with (_no_proxy() if bypass_proxy else contextlib.nullcontext()):
                         d = StockDataFetcher._fetch_akshare(c, start, end.replace("-", ""), "qfq")
                     if d is None or len(d) == 0:
@@ -19554,41 +19635,10 @@ def update_daily_dataset(codes: List[str], out_root: str = UPDATED_DATA_ROOT,
                     for _vc in ("peTTM", "psTTM", "pbMRQ"):
                         d[_vc] = np.nan
                     d["isST"] = "0"
-                else:
+                    d = d.dropna(subset=["date", "close"]).sort_values("date").reset_index(drop=True)
+                elif len(d) == 0:
                     skip += 1; log(f"[{i}/{len(codes)}] {code} baostock 无数据，跳过"); continue
-                d = d.dropna(subset=["date", "close"]).sort_values("date").reset_index(drop=True)
-                # 名称/行业沿用本地历史(若有)或覆盖表
-                name, ind = STOCK_NAME_OVERRIDES.get(code, code), ("ETF" if StockDataFetcher._is_etf_code(code) else "")
-                if hist_root:
-                    hp = StockDataFetcher._local_csv_path(code, "qfq", hist_root)
-                    if os.path.exists(hp):
-                        try:
-                            h = pd.read_csv(hp, dtype=str, nrows=1)  # 只读表头拿列; 名称在数据行
-                            hh = pd.read_csv(hp, dtype=str, usecols=[c for c in ["名称", "所属行业"] if c in h.columns])
-                            if "名称" in hh.columns and len(hh): name = str(hh["名称"].iloc[-1])
-                            if "所属行业" in hh.columns and len(hh): ind = str(hh["所属行业"].iloc[-1])
-                        except Exception:
-                            pass
-                cl = d["close"]
-                out = pd.DataFrame({
-                    "日期": d["date"].dt.strftime("%Y-%m-%d"), "代码": code, "名称": name, "所属行业": ind,
-                    "开盘价": d["open"], "最高价": d["high"], "最低价": d["low"], "收盘价": d["close"],
-                    "前收盘价": d["preclose"], "成交量（股）": d["volume"], "成交额（元）": d["amount"],
-                    "换手率": d["turn"], "涨幅%": d["pctChg"],
-                    "振幅%": (d["high"] - d["low"]) / (d["preclose"] + 1e-9) * 100,
-                    "是否ST": d["isST"].map(lambda x: "是" if str(x) == "1" else "否"),
-                    "量比": (d["volume"] / (d["volume"].rolling(5).mean() + 1e-9)).round(3),
-                    "3日涨幅%": (cl / cl.shift(3) - 1) * 100, "6日涨幅%": (cl / cl.shift(6) - 1) * 100,
-                    "10日涨幅%": (cl / cl.shift(10) - 1) * 100,
-                    "总市值（元）": np.nan, "流通市值（元）": np.nan,
-                    "滚动市盈率": d["peTTM"], "市净率": d["pbMRQ"], "滚动市销率": d["psTTM"],
-                    "5日线": cl.rolling(5).mean().round(3), "10日线": cl.rolling(10).mean().round(3),
-                    "20日线": cl.rolling(20).mean().round(3), "30日线": cl.rolling(30).mean().round(3),
-                    "60日线": cl.rolling(60).mean().round(3), "120日线": cl.rolling(120).mean().round(3),
-                    "250日线": cl.rolling(250).mean().round(3),
-                    "上市时间": "-", "退市时间": "-",
-                })
-                outp = os.path.join(out_root, "每只股票一个文件", "前复权", f"{code}.csv")
+                out = _build_csv_df(d, code, name, ind)
                 out.to_csv(outp, index=False, encoding="utf-8-sig")
                 ok += 1
                 log(f"[{i}/{len(codes)}] {code} {name}：{len(out)} 行 → 最新 {out['日期'].iloc[-1]}（baostock 前复权）")
@@ -21575,6 +21625,90 @@ def _price_pos_bucket(rank_pct: float) -> str:
     return PRICE_POS_BUCKETS[-1][2]
 
 
+def _eval_core_buy_signals(dates: List[str], closes: List[float], eval_price: float,
+                           rank_pct: float, day_chg: Optional[float] = None,
+                           dec: int = 2, is_st: bool = False,
+                           eval_date: Optional[str] = None) -> Dict[str, Any]:
+    """统一评估『80% 核心低吸』三大买点条件：
+    1) 6年内最低：现价 <= 近6年历史最低收盘价（不含今日）；
+    2) 5%区间内连续跌5天及以上：历史排位 <= 5.0% 且含今日在内连续下跌天数 >= 5；
+    3) 10个交易日内跌了6天及以上：处于 <10% 核心池且最近10个交易日（含今日）下跌天数 >= 6。
+    """
+    px = float(eval_price)
+    today_s = (eval_date or dt.date.today().strftime("%Y-%m-%d"))[:10]
+    pairs = [
+        (str(d)[:10], float(v))
+        for d, v in zip(dates, closes)
+        if str(d)[:10] and v is not None and np.isfinite(float(v)) and float(v) > 0
+    ]
+    hist_pairs = [(d, v) for d, v in pairs if d < today_s]
+    if not hist_pairs and len(pairs) >= 2:
+        hist_pairs = pairs[:-1]
+    elif not hist_pairs and pairs:
+        hist_pairs = pairs
+
+    try:
+        anc = dt.datetime.strptime(today_s, "%Y-%m-%d").date()
+        cutoff_6y = f"{anc.year - 6:04d}-{anc.month:02d}-{anc.day:02d}"
+    except Exception:
+        cutoff_6y = "2020-01-01"
+    cl_6y = [v for d, v in hist_pairs if d >= cutoff_6y] or [v for _, v in hist_pairs]
+    min_6y = round(float(min(cl_6y)), dec) if cl_6y else round(px, dec)
+
+    seq_today = [v for _, v in hist_pairs] + [px]
+    dn_flags = [seq_today[i] < seq_today[i - 1] - 1e-9 for i in range(1, len(seq_today))]
+    if dn_flags and day_chg is not None and np.isfinite(float(day_chg)):
+        # When caller explicitly passes today's pct_chg, ensure last bar matches exact sign (< 0 is down).
+        dn_flags[-1] = bool(float(day_chg) < -1e-9)
+    down_streak = 0
+    for is_dn in reversed(dn_flags):
+        if is_dn:
+            down_streak += 1
+        else:
+            break
+    down_days_10 = int(sum(1 for is_dn in dn_flags[-10:] if is_dn))
+    raw_down_days_10 = down_days_10
+
+    rp = float(rank_pct)
+    is_min_6y = bool((not is_st) and round(px, dec) <= round(min_6y, dec) + 1e-6)
+    is_rk5_streak5 = bool((not is_st) and (rp <= 5.0) and (down_streak >= 5))
+    is_10d_down6 = bool((not is_st) and (rp < 10.0) and (down_days_10 >= 6))
+    is_core_hit = bool(is_min_6y or is_rk5_streak5 or is_10d_down6)
+
+    hit_reasons: List[str] = []
+    if is_min_6y:
+        hit_reasons.append("6年内最低")
+    if is_rk5_streak5:
+        hit_reasons.append(f"5%区间连跌{down_streak}天")
+    if is_10d_down6:
+        hit_reasons.append(f"10日内跌{down_days_10}天")
+    if not hit_reasons:
+        hit_badge = ""
+    elif len(hit_reasons) == 3:
+        hit_badge = "🏆三共振(" + "+".join(hit_reasons) + ")"
+    elif len(hit_reasons) == 2:
+        hit_badge = "🥇双共振(" + "+".join(hit_reasons) + ")"
+    elif is_min_6y or is_rk5_streak5:
+        hit_badge = "🟢 " + hit_reasons[0]
+    else:
+        hit_badge = "🔵 " + hit_reasons[0]
+
+    dist_to_min6y_pct = round((px / max(1e-9, min_6y) - 1.0) * 100.0, 2)
+    return {
+        "min_6y": min_6y,
+        "dist_to_min6y_pct": dist_to_min6y_pct,
+        "down_streak": down_streak,
+        "down_days_10": raw_down_days_10,
+        "is_min_6y": is_min_6y,
+        "is_rk5_streak5": is_rk5_streak5,
+        "is_10d_down6": is_10d_down6,
+        "is_core_hit": is_core_hit,
+        "hit_count": len(hit_reasons),
+        "hit_reasons": hit_reasons,
+        "hit_badge": hit_badge,
+    }
+
+
 def _compute_single_price_percentile(df: pd.DataFrame, code: str, name: str = "",
                                      start: str = "20200101", end: Optional[str] = None,
                                      live_quote: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
@@ -21657,6 +21791,17 @@ def _compute_single_price_percentile(df: pd.DataFrame, code: str, name: str = ""
         zone = "高位区(≥80%)"
 
     bucket = _price_pos_bucket(rank_pct)
+    dec = 3 if StockDataFetcher._is_etf_code(code) else 2
+    csig = _eval_core_buy_signals(
+        [str(d.date()) for d in hist_dates],
+        [float(v) for v in hist_closes],
+        live_price,
+        rank_pct=rank_pct,
+        day_chg=pct_chg,
+        dec=dec,
+        is_st=("ST" in str(name or "").upper()),
+        eval_date=str(price_time)[:10] if is_live else None,
+    )
     nm = STOCK_NAME_OVERRIDES.get(str(code), name or str(code))
     first_hist_date = str(hist_dates.iloc[0].date())
     short_note = ""
@@ -21680,6 +21825,16 @@ def _compute_single_price_percentile(df: pd.DataFrame, code: str, name: str = ""
         "rank_pct": rank_pct,
         "range_pct": range_pct,
         "min_price": round(min_price, 3),
+        "min_6y": csig["min_6y"],
+        "dist_to_min6y_pct": csig["dist_to_min6y_pct"],
+        "down_streak": csig["down_streak"],
+        "down_days_10": csig["down_days_10"],
+        "is_min_6y": csig["is_min_6y"],
+        "is_rk5_streak5": csig["is_rk5_streak5"],
+        "is_10d_down6": csig["is_10d_down6"],
+        "is_core_hit": csig["is_core_hit"],
+        "hit_reasons": csig["hit_reasons"],
+        "hit_badge": csig["hit_badge"],
         "min_date": min_date,
         "median_price": round(med_price, 3),
         "max_price": round(max_price, 3),
@@ -21958,7 +22113,7 @@ def format_price_pos_markdown(rep: Dict[str, Any]) -> str:
     sorted_rows = sorted(rows, key=lambda x: (float(x.get("rank_pct", 0.0)), float(x.get("range_pct", 0.0))))
     for idx, r in enumerate(sorted_rows, 1):
         px = float(r.get("current_price") or 0.0)
-        rp = float(r.get("rank_pct") or 50.0)
+        rp = 50.0 if r.get("rank_pct") is None else float(r["rank_pct"])
         pct_v = r.get("pct_chg")
         prev_c = px / (1.0 + float(pct_v) / 100.0) if (pct_v is not None and (1.0 + float(pct_v) / 100.0) > 0) else px
         dec = 3 if StockDataFetcher._is_etf_code(r["code"]) else 2
@@ -21967,9 +22122,17 @@ def format_price_pos_markdown(rep: Dict[str, Any]) -> str:
             sell_hi_s = f"≥{round(px*1.05, dec)}(+5%可抛半) / ≥{round(px*1.10, dec)}(+10%全抛)"
             sell_lo_s = f"<{round(px*0.85, dec)}(-15%止损)"
         elif rp < 10.0:
-            trig5 = round(prev_c * 0.95, 2)
-            ld = _build_daily_trade_ladder(trig5, max(100, round(10000.0 / max(1e-6, trig5 * 100.0)) * 100))
-            buy_s = f"≤**{trig5}**买{ld['shares']}股"
+            min6_p = float(r.get("min_6y") or r.get("min_price") or prev_c)
+            trig_px = round(min(prev_c, min6_p), dec) if min6_p > 0 else round(prev_c, dec)
+            ld = _build_daily_trade_ladder(px if r.get("is_core_hit") else trig_px,
+                                           max(100, round(10000.0 / max(1e-6, (px if r.get("is_core_hit") else trig_px) * 100.0)) * 100))
+            if r.get("is_core_hit"):
+                hb = str(r.get("hit_badge") or "可买")
+                buy_s = f"**{hb}** · ≤{px}买{ld['shares']}股"
+            else:
+                st_d = int(r.get("down_streak") or 0)
+                dn10 = int(r.get("down_days_10") or 0)
+                buy_s = f"待6年低≤{min6_p:.{dec}f}(连跌{st_d}/5·10日跌{dn10}/6)"
             sell_hi_s = ld["sell_high_short"]
             sell_lo_s = ld["sell_low_short"]
         elif rp < 50.0:
@@ -22541,7 +22704,7 @@ def build_agent_lens_packet(code: str, name: str, df: pd.DataFrame,
         factors.append(f"2019排位{rank_pct:.1f}%极低(<10%)")
     if in_peak_bin:
         factors.append("踩在6年高频中枢")
-    elif cur_bin_pct is not None and float(cur_bin_pct) <= 10.0 and (rank_pct or 50) < 30:
+    elif cur_bin_pct is not None and float(cur_bin_pct) <= 10.0 and (50 if rank_pct is None else rank_pct) < 30:
         factors.append(f"6年低位稀缺带({cur_bin_pct:.1f}%)")
     if kk["decision"] == "LONG_EDGE":
         factors.append(f"卡尔曼正优势(P={kk['p_up']*100:.0f}%)")
@@ -22786,7 +22949,7 @@ def backtest_a_share_math_suite(code: str, start_date: str = "2020-12-07",
         at_curve.append(at_cash + at_sh * px)
     atr_stats = _eval_equity_stats(at_curve, at_trades, at_wins, at_fees, at_blk, bh_ret_pct)
 
-    # 4) 因果历史低位<10% + 当日跌>=5% 买 1 万元整手持有 5 日卖出
+    # 4) 因果新三选一买点：6年内最低 OR 5%区间连跌>=5天 OR <10%池10日内跌>=6天 -> 买 1 万元整手持有 5 日卖出
     from bisect import bisect_right as _br
     dp_cash, dp_sh, dp_lb = float(initial_capital), 0, -1
     dp_fees = 0.0
@@ -22794,8 +22957,14 @@ def backtest_a_share_math_suite(code: str, start_date: str = "2020-12-07",
     dp_curve = []
     dp_buy_px = 0.0
     hist_c: List[float] = []
+    dn_hist: List[bool] = []
     for i in range(n):
         px = float(closes[i])
+        if hist_c:
+            dn_hist.append(px < hist_c[-1] - 1e-9)
+        else:
+            dn_hist.append(False)
+        min_6y_c = min(hist_c[-1454:]) if hist_c else px
         hist_c.append(px)
         if dp_sh > 0 and (i - dp_lb) >= 5:
             nc, nsh, nlb, nf, ok, blk, _ = exec_target_shares(dp_cash, dp_sh, dp_lb, i, px, 0)
@@ -22810,7 +22979,15 @@ def backtest_a_share_math_suite(code: str, start_date: str = "2020-12-07",
         elif dp_sh == 0 and i >= 250:
             sh = sorted(hist_c)
             rk = (_br(sh, px) - 1) / max(1, len(sh) - 1) * 100.0
-            if rk < 10.0 and (rets_d[i] * 100.0) <= -5.0:
+            streak_d = 0
+            for _fl in reversed(dn_hist):
+                if _fl:
+                    streak_d += 1
+                else:
+                    break
+            dn_10 = sum(1 for _fl in dn_hist[-10:] if _fl)
+            cond_buy = (px <= min_6y_c + 1e-9) or (rk <= 5.0 and streak_d >= 5) or (rk < 10.0 and dn_10 >= 6)
+            if cond_buy:
                 want = max(100, round(10000.0 / (px * 100)) * 100)
                 nc, nsh, nlb, nf, ok, blk, _ = exec_target_shares(dp_cash, dp_sh, dp_lb, i, px, want)
                 if blk:
@@ -22826,7 +23003,7 @@ def backtest_a_share_math_suite(code: str, start_date: str = "2020-12-07",
         {"name": f"网格交易(等比{grid_step_pct:.1f}%, 中枢{round(p0, 2)})", **grid_stats},
         {"name": f"再平衡带(60%±{rebal_band_pct:.0f}%)", **rebal_stats},
         {"name": "ATR追踪止损+波动率目标", **atr_stats},
-        {"name": "低位<10%+跌≥5%吃回弹(5日/1万)", **dip_stats},
+        {"name": "6年最低/5%连跌5/10日跌6(5日/1万)", **dip_stats},
         {"name": "买入并持有基准", **bh_stats},
     ]
     # 启动前样本外准入闸门（优先活跃策略 n_trades>=3 评估夏普与回撤）
@@ -23525,7 +23702,7 @@ def evaluate_my_trading_rules(codes: Optional[List[str]] = None, start: str = "2
                               use_live: bool = True, include_market_guard: bool = True) -> Dict[str, Any]:
     """统一『保本优先 · 盈利为辅』每日交易体系扫描引擎：
     1) 第一目标保本：A4五日等待期(-12%灾备防洗盘) -> 过5天启用收盘-2.5×ATR14 -> 涨+6%先卖一半锁定利润并将余仓止损移至+0.40%(过税费保本) -> 总净值-15%硬熔断停开新仓；
-    2) 80%核心(<10%+跌≥5%) + 20%稳健卫星(10%~50%+跌≥3%, 仅大盘sh.000001>=MA20解锁) + 基金(1500/2500,+5%可抛/+10%必抛)；
+    2) 80%核心(三选一低吸：6年内最低 OR 5%区间内连跌≥5天 OR <10%池10个交易日内跌≥6天) + 20%稳健卫星(10%~50%回调, 仅大盘sh.000001>=MA20解锁) + 基金(1500/2500,+5%可抛/+10%必抛)；
     3) 第二目标盈利为辅：余仓拿+15%或满60天周期，当季度总收益达+10%自动触发锁利停手；
     4) 雷达辅助：大涨潜伏(极低位<15%窄幅压缩/放量点火) + 高位暴涨暴跌黑名单隔离。
     """
@@ -23673,20 +23850,45 @@ def evaluate_my_trading_rules(codes: Optional[List[str]] = None, start: str = "2
             "⚠ 20日日均成交<3000万偏低流动性" if low_liq else "",
         ] if t]
 
-        if rp < 10.0:
-            trig_px = round(prev_c * 0.95, 2)
+        is_min_6y = bool(r.get("is_min_6y"))
+        is_rk5_streak5 = bool(r.get("is_rk5_streak5"))
+        is_10d_down6 = bool(r.get("is_10d_down6"))
+        is_core_hit = bool((not is_st) and (r.get("is_core_hit") or is_min_6y or is_rk5_streak5 or is_10d_down6))
+        min_6y = float(r.get("min_6y") or r.get("min_price") or px)
+        dist_min6y = float(r.get("dist_to_min6y_pct") if r.get("dist_to_min6y_pct") is not None else round((px / max(1e-9, min_6y) - 1.0) * 100.0, 2))
+        down_streak = int(r.get("down_streak") or 0)
+        down_days_10 = int(r.get("down_days_10") or 0)
+        hit_reasons = list(r.get("hit_reasons") or [])
+        hit_badge = str(r.get("hit_badge") or "")
+        hit_count = int(is_min_6y) + int(is_rk5_streak5) + int(is_10d_down6)
+
+        if is_core_hit or rp < 10.0:
+            dec = 3 if min_6y < 2.0 else 2
+            trig_px = round(min_6y, dec)
+            trig_5pct = round(prev_c * 0.95, 2)
             shares_trig = max(100, round(10000.0 / max(1e-6, trig_px * 100.0)) * 100)
             amt_trig = round(shares_trig * trig_px, 2)
             stop_atr_trig = round(max(0.01, trig_px - 2.5 * atr14), 2)
             stop_cat_trig = round(trig_px * 0.88, 2)
             lad_now = _build_daily_trade_ladder(px, shares_now, atr14=atr14)
             lad_trig = _build_daily_trade_ladder(trig_px, shares_trig, atr14=atr14)
+            win_msg = (
+                f"{hit_badge} · {'可尾盘确认下单' if in_tail_win else '已满足三大低吸买点'}"
+                if is_core_hit else
+                f"距6年低{trig_px}差{dist_min6y:+.2f}% ｜ 连跌{down_streak}/5天 ｜ 10日跌{down_days_10}/6天"
+            )
             item = {
                 "code": c, "name": r["name"], "role": "core",
                 "current_price": px, "pct_chg": pct, "rank_pct": rp,
                 "rank_day": r["rank_day"], "n_days": r["n_days"],
                 "min_price": r["min_price"], "max_price": r["max_price"],
-                "atr14": round(atr14, 3), "trigger_5pct_price": trig_px,
+                "min_6y": round(min_6y, dec), "dist_to_min6y_pct": dist_min6y,
+                "down_streak": down_streak, "down_days_10": down_days_10,
+                "is_min_6y": is_min_6y, "is_rk5_streak5": is_rk5_streak5, "is_10d_down6": is_10d_down6,
+                "is_core_hit": is_core_hit, "hit_count": hit_count,
+                "hit_reasons": hit_reasons, "hit_badge": hit_badge,
+                "atr14": round(atr14, 3),
+                "trigger_6y_min_price": trig_px, "trigger_5pct_price": trig_5pct,
                 "gap_to_drop5_pct": round(pct_f - (-5.0), 2),
                 "shares_1w": shares_now, "est_amt_1w": amt_now,
                 "rt_fee_yuan": rt_fee_now, "rt_fee_pct": rt_fee_pct,
@@ -23699,21 +23901,22 @@ def evaluate_my_trading_rules(codes: Optional[List[str]] = None, start: str = "2
                 "is_st": is_st, "lottery_bad": lottery_bad, "low_liq": low_liq,
                 "stabilized_up": stabilized_up,
                 "st_warn": " ｜ ".join(warn_tags),
-                "window_status": "🟢 昨大跌今日翻红站上MA5(技术企稳买点)" if stabilized_up else ("🟢 正处于14:30~15:00尾盘可买窗口" if in_tail_win else "⏳ 若14:30~15:00仍跌≥5%即可尾盘下单"),
+                "window_status": win_msg,
             }
-            if pct is not None and pct_f <= -5.0:
+            if is_core_hit:
                 buy_now.append(item)
             else:
                 watch_lt10.append(item)
         elif rp < 65.0 and (not is_st) and (c not in crash_codes) and (not lottery_bad) and (not low_liq) and (pct is not None):
-            is_dip50 = (rp < 50.0 and pct_f <= -3.0)
+            is_dip50 = (rp < 50.0 and (pct_f <= -3.0 or down_days_10 >= 6))
             is_trend_pb = (t_score >= 4 and above_ma60_map.get(c, False) and pct_f <= -2.0)
             if is_dip50 or is_trend_pb:
-                tag_lbl = "📈 多周期趋势回踩(Han4~5分)" if is_trend_pb else ("🟢 >MA60强趋势回调可配1手" if above_ma60_map.get(c, False) else "🟡 10%~50%常规回调(优先选>MA60)")
+                tag_lbl = "📈 多周期趋势回踩(Han4~5分)" if is_trend_pb else (f"🟠 10日内跌{down_days_10}天连续回调" if down_days_10 >= 6 else ("🟢 >MA60强趋势回调可配1手" if above_ma60_map.get(c, False) else "🟡 10%~50%常规回调(优先选>MA60)"))
                 lad_sat = _build_daily_trade_ladder(px, shares_now, atr14=atr14)
                 sat_lt50.append({
                     "code": c, "name": r["name"], "role": "sat",
                     "current_price": px, "pct_chg": pct, "rank_pct": rp,
+                    "down_streak": down_streak, "down_days_10": down_days_10,
                     "above_ma60": above_ma60_map.get(c, False), "trend_score": t_score,
                     "shares_1w": shares_now, "est_amt_1w": amt_now,
                     "stop_atr_price": stop_atr_now, "stop_atr_pct": stop_atr_pct_now,
@@ -23723,9 +23926,31 @@ def evaluate_my_trading_rules(codes: Optional[List[str]] = None, start: str = "2
                     "status_txt": tag_lbl if sat_unlocked else "🔒 大盘破MA20：卫星仓自动锁闭不开仓",
                 })
 
-    buy_now.sort(key=lambda x: (bool(x.get("is_st") or x.get("lottery_bad") or x.get("low_liq")), x["pct_chg"] if x["pct_chg"] is not None else 0.0, x["rank_pct"]))
-    watch_lt10.sort(key=lambda x: (not x.get("stabilized_up"), x["gap_to_drop5_pct"], x["rank_pct"]))
-    sat_lt50.sort(key=lambda x: (-int(x.get("trend_score") or 0), not x["above_ma60"], x["pct_chg"] if x["pct_chg"] is not None else 0.0, x["rank_pct"]))
+    buy_now.sort(key=lambda x: (
+        bool(x.get("is_st") or x.get("lottery_bad") or x.get("low_liq")),
+        not (x.get("is_min_6y") and x.get("is_rk5_streak5")),
+        not x.get("is_min_6y"),
+        not x.get("is_rk5_streak5"),
+        -int(x.get("hit_count") or 0),
+        -int(x.get("down_streak") or 0),
+        -int(x.get("down_days_10") or 0),
+        x["rank_pct"],
+        x["pct_chg"] if x["pct_chg"] is not None else 0.0,
+    ))
+    watch_lt10.sort(key=lambda x: (
+        not (float(x.get("rank_pct") or 50.0) <= 5.0 and int(x.get("down_streak") or 0) >= 3),
+        max(0, 6 - int(x.get("down_days_10") or 0)),
+        float(x.get("dist_to_min6y_pct") if x.get("dist_to_min6y_pct") is not None else 999.0),
+        x["rank_pct"],
+    ))
+    sat_lt50.sort(key=lambda x: (-int(x.get("trend_score") or 0), not x["above_ma60"], -int(x.get("down_days_10") or 0), x["pct_chg"] if x["pct_chg"] is not None else 0.0, x["rank_pct"]))
+    buy_rule_summary = {
+        "min6y_count": sum(1 for x in buy_now if x.get("is_min_6y")),
+        "rk5_streak5_count": sum(1 for x in buy_now if x.get("is_rk5_streak5")),
+        "d10_down6_count": sum(1 for x in buy_now if x.get("is_10d_down6")),
+        "clean_count": sum(1 for x in buy_now if not (x.get("is_st") or x.get("lottery_bad") or x.get("low_liq"))),
+        "rule_text": "三选一严格低吸：6年内最低 OR 5%区间内连续跌≥5天 OR <10%池10个交易日内跌≥6天",
+    }
 
     # 2) A4 实证保本卖出与持仓跟踪（前5天等待期仅-12%灾备 -> 过5天-2.5×ATR14 -> +6%卖半推+0.40%保本 -> +15%/60天止盈）
     sell_stocks: List[Dict[str, Any]] = []
@@ -23889,7 +24114,7 @@ def evaluate_my_trading_rules(codes: Optional[List[str]] = None, start: str = "2
         "can_open_core": (not dd_halted) and (core_slots_used < core_slots_max),
         "can_open_sat": (not dd_halted) and sat_unlocked and (sat_slots_used < sat_slots_max),
         "operating_mode": op_mode,
-        "rules_summary": "A4保本+文献利润引擎：5天等洗盘(-12%灾备) → +6%卖半推+0.40%保本 → 过+12%取消+15%封顶改为回撤-7%/破MA10奔跑；破MA20核心限2手；剔除彩票与枯竭股",
+        "rules_summary": "A4保本+三选一严格低吸(6年内最低 / 5%连跌≥5天 / <10%池10日跌≥6天)：5天等洗盘(-12%灾备) → +6%卖半推+0.40%保本 → 过+12%回撤-7%/破MA10奔跑",
     }
 
     return {
@@ -23897,6 +24122,7 @@ def evaluate_my_trading_rules(codes: Optional[List[str]] = None, start: str = "2
         "now_time": now_hm,
         "in_tail_window": in_tail_win,
         "in_morning_window": in_morn_win,
+        "buy_rule_summary": buy_rule_summary,
         "system_status": system_status,
         "buy_now": buy_now,
         "watch_lt10": watch_lt10,
@@ -23927,39 +24153,51 @@ def format_my_rules_markdown(rep: Dict[str, Any]) -> str:
         f"- **仓位闸门**：80%核心 `<10%` 已用 **{sy.get('core_slots_used', 0)}/{sy.get('core_slots_max', 4)}手**（每手建议¥{sy.get('slot_budget_yuan', 10000):.0f}） ｜ 20%卫星 `<50%/趋势` **{'🟢 已解锁' if sy.get('sat_unlocked') else '🔒 已锁闭(大盘破MA20)'}**（已用 **{sy.get('sat_slots_used', 0)}/{sy.get('sat_slots_max', 1)}手**）",
         f"- **止损保本铁律**：`{sy.get('rules_summary', '')}`",
         "",
-        "### 🟢 一、80%核心仓今日直接满足【可以买入】（排位<10% 且 当日跌≥5%）",
+        "### 🟢 一、80%核心仓今日直接满足【可以买入】（三选一：6年内最低 OR 5%区间连跌≥5天 OR <10%池10日内跌≥6天）",
     ]
+    brs = rep.get("buy_rule_summary") or {}
     if bn:
+        lines.append(
+            f"- **分条件统计**：共 `{len(bn)}` 只满足（其中 **6年内最低**：`{brs.get('min6y_count', 0)}` 只 ｜ "
+            f"**5%区间连跌≥5天**：`{brs.get('rk5_streak5_count', 0)}` 只 ｜ **10日内跌≥6天**：`{brs.get('d10_down6_count', 0)}` 只；优先展示双/三共振及非彩票标的）"
+        )
         lines.extend([
-            "| 代码/名称 | 现价(跌%) | 排位% | 低于何时买(整手) | 高于何时阶梯卖(按阶梯卖多少) | 低于何时止损全卖 | 提示 |",
-            "|---|---:|---:|---|---|---|---|",
+            "| 代码/名称 | 现价(涨跌%) | 排位% | 命中条件 | 低于何时买(整手) | 高于何时阶梯卖(按阶梯卖多少) | 低于何时止损全卖 | 提示 |",
+            "|---|---:|---:|---|---|---|---|---|",
         ])
         for x in bn:
             lad = x.get("ladder_now") or _build_daily_trade_ladder(x["current_price"], x["shares_1w"], x.get("atr14"))
+            ps_bn = f"{x['pct_chg']:+.2f}%" if x.get("pct_chg") is not None else "--"
+            hb = x.get("hit_badge") or "可买"
             lines.append(
-                f"| {x['code']} {x['name']} | {x['current_price']} (**{x['pct_chg']:+.2f}%**) | "
-                f"**{x['rank_pct']:.1f}%** | ≤**{x['current_price']}**买**{x['shares_1w']}股**(¥{x['est_amt_1w']:.0f}) | "
+                f"| {x['code']} {x['name']} | {x['current_price']} (**{ps_bn}**) | "
+                f"**{x['rank_pct']:.1f}%** | {hb} | ≤**{x['current_price']}**买**{x['shares_1w']}股**(¥{x['est_amt_1w']:.0f}) | "
                 f"{lad['sell_high_short']} | {lad['sell_low_short']} | {x['st_warn'] or x['window_status']} |"
             )
     else:
-        lines.append("- 今日暂无同时满足「2019排位<10% 且 当日跌幅≥5%」的核心买点（保持空仓等待，无匹配不硬买）。")
+        lines.append("- 今日暂无满足「6年内最低 / 5%区间连跌≥5天 / 10个交易日内跌≥6天」的核心买点（保持空仓等待，无匹配不硬买）。")
 
-    lines.extend(["", f"### 🟡 二、80%核心【<10% 低位候补雷达】（全池{len(wl)}只 · 明确低于何价买 / 高于何价阶梯卖多少 / 低于何价止损）"])
+    lines.extend(["", f"### 🟡 二、80%核心【<10% 低位候补雷达】（全池{len(wl)}只 · 待创6年低 / 凑满连跌5天 / 10日跌6天）"])
     if wl:
         lines.extend([
-            "| 代码/名称 | 现价(涨跌%) | 排位% | 低于何时买(整手) | 高于何时阶梯卖(按阶梯卖多少) | 低于何时止损全卖 |",
+            "| 代码/名称 | 现价(涨跌%) | 排位% | 低于何时买(创6年低/触发条件) | 高于何时阶梯卖(按阶梯卖多少) | 低于何时止损全卖 |",
             "|---|---:|---:|---|---|---|",
         ])
         for x in wl:
             ps = f"{x['pct_chg']:+.2f}%" if x["pct_chg"] is not None else "--"
-            lad = x.get("ladder_trig") or _build_daily_trade_ladder(x["trigger_5pct_price"], x["shares_at_trig"], x.get("atr14"))
+            trig_show = x.get("trigger_6y_min_price") or x.get("trigger_5pct_price")
+            lad = x.get("ladder_trig") or _build_daily_trade_ladder(trig_show, x["shares_at_trig"], x.get("atr14"))
+            dist_m6 = x.get("dist_to_min6y_pct")
+            st_d = x.get("down_streak", 0)
+            dn_10 = x.get("down_days_10", 0)
+            dist_s = f"差6年低{dist_m6:+.2f}%·连跌{st_d}/5·10日跌{dn_10}/6" if dist_m6 is not None else f"差{x.get('gap_to_drop5_pct', 0):+.2f}%"
             lines.append(
                 f"| {x['code']} {x['name']} | {x['current_price']}({ps}) | **{x['rank_pct']:.1f}%** | "
-                f"≤**{x['trigger_5pct_price']}**(差{x['gap_to_drop5_pct']:+.2f}%)买**{x['shares_at_trig']}股** | "
+                f"≤**{trig_show}**({dist_s})买**{x['shares_at_trig']}股** | "
                 f"{lad['sell_high_short']} | {lad['sell_low_short']} {x['st_warn']} |"
             )
     else:
-        lines.append("- （当前无 2019~2026 排位 <10% 的候补标的）")
+        lines.append("- （当前无未触发的 2019~2026 排位 <10% 候补标的）")
 
     lines.extend(["", f"### 🟠 二B、20% 稳健卫星平滑仓（10%~50%回调 & Han多周期趋势4~5分回踩 · **{'🟢 大盘≥MA20 已解锁' if sy.get('sat_unlocked') else '🔒 大盘破MA20 锁闭中'}**）"])
     if sl:
@@ -24036,25 +24274,25 @@ def my_rules_report_html(rep: Dict[str, Any]) -> str:
     sy = rep.get("system_status") or {}
 
     bn_rows = "".join(
-        f'<tr><td><b>{x["code"]} {x["name"]}</b><div class="mu">{_html.escape(x["st_warn"] or x["window_status"])}</div></td>'
-        f'<td>{x["current_price"]}</td><td class="dn">{x["pct_chg"]:+.2f}%</td>'
+        f'<tr><td><b>{x["code"]} {x["name"]}</b><div style="color:#0369a1;font-size:12px;font-weight:700">{_html.escape(x.get("hit_badge") or "满足买入")}</div><div class="mu">{_html.escape(x["st_warn"] or x["window_status"])}</div></td>'
+        f'<td>{x["current_price"]}</td><td class="{"dn" if (x.get("pct_chg") or 0)<0 else "up"}">{("%+.2f%%" % x["pct_chg"]) if x.get("pct_chg") is not None else "--"}</td>'
         f'<td style="color:#2563eb;font-weight:700">{x["rank_pct"]:.1f}%</td>'
-        f'<td><b style="color:#dc2626">低于 {x["current_price"]} 买 {x["shares_1w"]}股</b><div class="mu">¥{x["est_amt_1w"]:.0f} · 双向税费¥{x["rt_fee_yuan"]}</div></td>'
+        f'<td><b style="color:#dc2626">低于 {x["current_price"]} 买 {x["shares_1w"]}股</b><div class="mu">¥{x["est_amt_1w"]:.0f} · 6年低{x.get("min_6y","-")} · 连跌{x.get("down_streak",0)}天/10日跌{x.get("down_days_10",0)}天</div></td>'
         f'<td style="color:#b45309;font-weight:600">{_html.escape((x.get("ladder_now") or {}).get("sell_high_short") or ("+6%("+str(x.get("be_target_price","-"))+")卖半")) }</td>'
         f'<td><div style="color:#dc2626;font-weight:600">{_html.escape((x.get("ladder_now") or {}).get("sell_low_short") or ("前5天灾备 "+str(x["stop_cat_price"])+" · 过5天"+str(x["stop_atr_price"])))}</div></td>'
         f'<td><button onclick="fillPlan(\'{x["code"]}\',{x["current_price"]},{x["shares_1w"]})" style="background:#1e6f50">算分批单</button> <button onclick="logBuy(\'{x["code"]}\',\'{_html.escape(x["name"])}\',{x["current_price"]},{x["shares_1w"]},\'core\')">记核心买入</button></td></tr>'
         for x in bn
-    ) or '<tr><td colspan="8" class="mu">今日暂无同时满足【2019排位<10% 且 当日跌幅≥5%】的核心买点（保本第一，无匹配耐心空仓等待）。</td></tr>'
+    ) or '<tr><td colspan="8" class="mu">今日暂无满足【6年内最低 OR 5%区间连跌≥5天 OR 10日内跌≥6天】的核心买点（保本第一，无匹配耐心空仓等待）。</td></tr>'
 
     wl_rows = "".join(
         f'<tr><td><b>{x["code"]} {x["name"]}</b><div class="mu">{_html.escape(x["st_warn"])}</div></td>'
         f'<td>{x["current_price"]}</td><td>{("%+.2f%%" % x["pct_chg"]) if x["pct_chg"] is not None else "--"}</td>'
         f'<td style="color:#2563eb;font-weight:700">{x["rank_pct"]:.1f}%</td>'
-        f'<td><b style="color:#b45309">≤ {x["trigger_5pct_price"]} 买 {x["shares_at_trig"]}股</b><div class="mu">还需跌 {x["gap_to_drop5_pct"]:+.2f}% (¥{x["est_amt_at_trig"]:.0f})</div></td>'
+        f'<td><b style="color:#b45309">6年低≤{x.get("trigger_6y_min_price") or x["trigger_5pct_price"]} 买 {x["shares_at_trig"]}股</b><div class="mu">差6年低{x.get("dist_to_min6y_pct",0):+.2f}% · 连跌{x.get("down_streak",0)}/5天 · 10日跌{x.get("down_days_10",0)}/6天</div></td>'
         f'<td style="color:#1e6f50;font-weight:600">{_html.escape((x.get("ladder_trig") or {}).get("sell_high_short") or "-")}</td>'
         f'<td style="color:#dc2626">{_html.escape((x.get("ladder_trig") or {}).get("sell_low_short") or ("止"+str(x["stop_atr_at_trig"])+" / 灾备"+str(x["stop_cat_at_trig"])))}</td></tr>'
         for x in wl
-    ) or '<tr><td colspan="7" class="mu">暂无 <10% 候补标的</td></tr>'
+    ) or '<tr><td colspan="7" class="mu">暂无未触发的 &lt;10% 候补标的</td></tr>'
 
     sat_rows = "".join(
         f'<tr><td><b>{x["code"]} {x["name"]}</b><div class="mu">{_html.escape(x["status_txt"])}</div></td>'
@@ -24192,13 +24430,13 @@ def my_rules_report_html(rep: Dict[str, Any]) -> str:
 </div>
 
 <div class="card" id="buyCoreCard" style="border-left:4px solid #1e6f50">
-  <b>🟢 一、80% 核心仓今日【可以买入】（2019~2026排位&lt;10% 且 当日跌≥5%，单笔1万元锁5元佣金 · 含高于何时阶梯卖与低于何时止损）</b>
-  <table><tr><th>股票</th><th>现价</th><th>今日涨跌%</th><th>2019排位%</th><th>低于何时买 & 股数</th><th>高于何时按阶梯卖多少</th><th>低于何时止损卖多少</th><th>操作</th></tr>{bn_rows}</table>
+  <b>🟢 一、80% 核心仓今日【可以买入】（三选一：6年内最低 OR 5%区间连续跌≥5天 OR &lt;10%池10日内跌≥6天 · 含高于何时阶梯卖与低于何时止损）</b>
+  <table><tr><th>股票 / 命中条件</th><th>现价</th><th>今日涨跌%</th><th>2019排位%</th><th>低于何时买 & 股数</th><th>高于何时按阶梯卖多少</th><th>低于何时止损卖多少</th><th>操作</th></tr>{bn_rows}</table>
 </div>
 
 <div class="card" id="watchCard">
-  <b>🟡 二、80% 核心【&lt;10% 低位候补雷达】（跌至触发价即买入，已算好高于何时按阶梯卖多少 &amp; 低于何时止损全卖）</b>
-  <table><tr><th>股票</th><th>现价</th><th>今日涨跌%</th><th>2019排位%</th><th>低于何时触发买 & 股数</th><th>买后高于何时按阶梯卖多少</th><th>买后低于何时止损卖多少</th></tr>{wl_rows}</table>
+  <b>🟡 二、80% 核心【&lt;10% 低位候补雷达】（待创6年最低 / 连跌满5天 / 10日跌满6天 · 含高于何时阶梯卖与止损）</b>
+  <table><tr><th>股票</th><th>现价</th><th>今日涨跌%</th><th>2019排位%</th><th>创6年低触发买 & 进度</th><th>买后高于何时按阶梯卖多少</th><th>买后低于何时止损卖多少</th></tr>{wl_rows}</table>
 </div>
 
 <div class="card" id="satCard" style="border-left:4px solid #d97706">
@@ -24872,9 +25110,20 @@ def answer_strategy_question(question: str = "", code: Optional[str] = None,
                 reasons.append(f"该股 6 年中枢高频带为 [{pk_bn['lo']:.{dec}f}~{pk_bn['hi']:.{dec}f}]（概率 {pk_bn['pct']:.1f}%），当前未破防线，不必在情绪恐慌区提前割肉。")
                 action_steps.append(f"守前 5 天灾备 {sl_cat_bp} / 过 5 天收盘止损 {sl_atr_bp}；反弹至 {tp6_bp}(+6%) 先卖一半推保本。")
     else:
-        # 买点决策树
-        is_core_hit = (not is_st) and (rank_pct < 10.0) and ((day_chg is not None and day_chg <= -5.0) or stabilized_up)
-        is_sat_dip = (not is_st) and (10.0 <= rank_pct < 50.0) and (not lottery_bad) and (not high_crash_risk) and (not low_liq) and (day_chg is not None and day_chg <= -3.0)
+        # 买点决策树（新三选一严格低吸：6年内最低 OR 5%区间连跌>=5天 OR <10%池10日内跌>=6天）
+        csig_qa = _eval_core_buy_signals(
+            [str(d)[:10] for d in sub["date"].tolist()] if df is not None and "date" in df.columns else [],
+            [float(v) for v in sub["close"].tolist()] if df is not None and "close" in sub.columns else [px],
+            px, rank_pct=rank_pct, day_chg=day_chg, dec=dec, is_st=is_st,
+        ) if df is not None else {
+            "min_6y": prof["p_min"], "dist_to_min6y_pct": round((px / max(1e-9, prof["p_min"]) - 1.0) * 100.0, 2),
+            "down_streak": 0, "down_days_10": 0,
+            "is_min_6y": px <= prof["p_min"] + 1e-6, "is_rk5_streak5": False, "is_10d_down6": False,
+            "is_core_hit": (not is_st) and (px <= prof["p_min"] + 1e-6), "hit_reasons": ["6年内最低"] if px <= prof["p_min"] + 1e-6 else [],
+            "hit_badge": "🟢 6年内最低" if px <= prof["p_min"] + 1e-6 else "",
+        }
+        is_core_hit = bool(csig_qa["is_core_hit"])
+        is_sat_dip = (not is_st) and (10.0 <= rank_pct < 50.0) and (not lottery_bad) and (not high_crash_risk) and (not low_liq) and ((day_chg is not None and day_chg <= -3.0) or csig_qa["down_days_10"] >= 6)
         is_trend_pb = (not is_st) and (rank_pct < 65.0) and (trend_score >= 4) and (px >= ma60) and (not lottery_bad) and (not low_liq) and (day_chg is not None and day_chg <= -2.0)
         if dd_halted:
             verdict = "🔴 暂停新开仓：账户当前触发 -15% 回撤硬熔断"
@@ -24886,23 +25135,23 @@ def answer_strategy_question(question: str = "", code: Optional[str] = None,
             verdict = f"🔴 不建议追买（触发高位暴跌/彩票股排雷：排位 {rank_pct:.1f}% · 近20日MAX={max20:.1f}% · 异常换手{abturn:.1f}x）"
             reasons.append("Bali (2011) 与 Liu (2019) 实证证明高位/高MAX/高异常换手彩票股未来跑输且极易暴跌。")
         elif is_core_hit:
-            verdict = f"🟢 可以买入（80% 核心低吸买点）：2019排位 {rank_pct:.1f}% (<10%) 且满足{'跌后翻红站上MA5' if stabilized_up else '大跌≥5%'}"
-            reasons.append(f"当前价 {px} 位于 6 年 [{cur_bin['lo']:.{dec}f}~{cur_bin['hi']:.{dec}f}]（概率 {cur_bin['pct']:.1f}%），同时大盘破 MA20 时核心最多占 2 手。")
+            hit_str = " + ".join(csig_qa["hit_reasons"]) or "低吸触发"
+            verdict = f"🟢 可以买入（80% 核心低吸买点）：命中「{hit_str}」（2019排位 {rank_pct:.1f}%）"
+            reasons.append(f"6年内最低={csig_qa['min_6y']} · 连跌={csig_qa['down_streak']}天 · 近10日跌={csig_qa['down_days_10']}天；当前价 {px} 位于 [{cur_bin['lo']:.{dec}f}~{cur_bin['hi']:.{dec}f}]。")
             action_steps.append(f"建议尾盘 14:30~15:00 下单 {rec_shares} 股（约 ¥{rec_shares*px:.0f}，1/4凯利上限 {prof['kelly']['quarter_kelly_pct']}%），前5天守灾备 {stop_cat_px}，第6天起守收盘ATR {stop_atr_px}。")
         elif (is_sat_dip or is_trend_pb) and sat_unlocked:
-            kind_s = "Han多周期趋势强回踩" if is_trend_pb else "10%~50%稳健卫星回调"
+            kind_s = "Han多周期趋势强回踩" if is_trend_pb else ("10%~50%近10日连跌回调" if csig_qa["down_days_10"] >= 6 else "10%~50%稳健卫星回调")
             verdict = f"🟠 可以轻仓买入（20% 卫星平滑仓 · {kind_s}）：大盘≥MA20 已解锁"
-            reasons.append(f"多周期趋势分 {trend_score}/5，6 年排位 {rank_pct:.1f}%，未触及高MAX/低流动性黑名单。")
+            reasons.append(f"多周期趋势分 {trend_score}/5，6 年排位 {rank_pct:.1f}%，近10日跌 {csig_qa['down_days_10']} 天，未触及高MAX/低流动性黑名单。")
             action_steps.append(f"仅配 1 手（20%上限：{rec_shares} 股），前5天守灾备 {stop_cat_px}，第6天起守收盘 {stop_atr_px}。")
         elif rank_pct < 10.0:
-            trig_5 = round(px / (1.0 + (day_chg or 0.0) / 100.0) * 0.95, dec) if day_chg is not None else round(px * 0.95, dec)
-            verdict = f"🟡 暂不急买（列为 <10% 核心候补）：排位已极低({rank_pct:.1f}%)，但今日未跌够 -5% 或尚未企稳"
-            reasons.append(f"该股处于 6 年低位区，不满足当日跌≥5%条件时不硬买。")
-            action_steps.append(f"提前挂低位告警价 {trig_5}（跌够 -5%）再买入 {rec_shares} 股；若出低位极窄压缩(BBW窄={bbw_squeezed})可列入潜伏重点盯盘。")
+            verdict = f"🟡 暂不急买（列为 <10% 核心候补）：排位 {rank_pct:.1f}%，尚未命中三大买点（差6年低 {csig_qa['dist_to_min6y_pct']:+.2f}% · 5%连跌{csig_qa['down_streak']}/5天 · 10日跌{csig_qa['down_days_10']}/6天）"
+            reasons.append(f"严守纪律：须满足「6年内最低(≤{csig_qa['min_6y']})」或「5%区间连跌≥5天」或「10个交易日内跌≥6天」之一才买。")
+            action_steps.append(f"挂低位告警价 ≤{csig_qa['min_6y']}（6年内最低）或等连跌凑满条件再买入 {rec_shares} 股。")
         else:
-            verdict = f"🟡 建议观望暂不买：2019 排位 {rank_pct:.1f}%（非 <10% 核心底，且今日{'大盘破MA20卫星锁闭' if not sat_unlocked else '未触发趋势回踩/回调买点'}）"
+            verdict = f"🟡 建议观望暂不买：2019 排位 {rank_pct:.1f}%（非 <10% 核心底，距6年低 {csig_qa['dist_to_min6y_pct']:+.2f}% · 10日跌{csig_qa['down_days_10']}天）"
             reasons.append(f"近 6 年中枢高频带在 [{pk_bn['lo']:.{dec}f}~{pk_bn['hi']:.{dec}f}]（占比 {pk_bn['pct']:.1f}%），当前价未进入高赔率低吸区。")
-            action_steps.append(f"耐心等回落到核心低吸区，或关注列表里当日排位 <10% 且跌 ≥5% 的标的。")
+            action_steps.append(f"耐心等回落至6年最低/极低位区，或关注列表里触发三大买点的 <10% 标的。")
 
     # 拼装清晰可读的“一问一答”文本（第一步必先输出6年区间与概率，再给策略答案）
     kl = prof["kelly"]
@@ -25394,7 +25643,9 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--vote-backtest", action="store_true",
                    help="回测『多数说涨就持有/说跌就空仓』策略(测试集样本外+手续费)，对比买入持有")
     p.add_argument("--update-data", action="store_true",
-                   help="抓取整理『最新每日数据』：akshare 最新日线+估值接续到本地历史，写到 data_updated/(补上4月后的缺口)")
+                   help="抓取整理『最新每日数据』：baostock 最新前复权日线+估值接续到本地历史，写到 data_updated/")
+    p.add_argument("--incremental", action="store_true",
+                   help="配合 --update-data 仅增量补抓缺失尾部并用重叠日校验除权除息(几秒~几十秒完成)")
     p.add_argument("--global-scope", default="subset", choices=["subset", "all", "mine"],
                    help="用哪些股票：subset=内置流动性子集 / all=本地全部(剔退市) / mine=我的同花顺自选(USER_WATCHLIST_CODES)")
     p.add_argument("--global-codes", default=None,
@@ -25822,8 +26073,8 @@ def main():
                  if args.global_codes else
                  ((list(USER_WATCHLIST_CODES) + list(USER_ETF_CODES)) if args.global_scope == "mine"
                   else GLOBAL_SUBSET_CODES if args.global_scope == "subset" else _scan_all_local_codes()))
-        print(f"[update-data] 抓取最新日线+估值，接续 {len(codes)} 只 ...")
-        r = update_daily_dataset(codes, progress_cb=print)
+        print(f"[update-data] {'增量' if getattr(args, 'incremental', False) else '全量'}抓取最新日线+估值，接续 {len(codes)} 只 ...")
+        r = update_daily_dataset(codes, incremental=bool(getattr(args, "incremental", False)), progress_cb=print)
         print(f"完成：更新 {r['updated']} / 跳过 {r['skipped']}。数据在: {r['out_root']}")
         print("提示：把 STOCK_LOCAL_DATA_ROOT 指向该目录，或设 LOCAL_DATA_ROOT，即用最新数据跑选股/预测。")
         return
@@ -25991,16 +26242,18 @@ def main():
         print("=" * 108)
         print(f"🎯 每日专属买点清单 ({rep['as_of']} {rep['now_time']}) | 今日可买: {len(rep['buy_now'])}只 | <10%候补: {len(rep['watch_lt10'])}只")
         print("-" * 108)
-        print("【🟢 今日直接满足 可买入(2019排位<10% 且 当日跌≥5%)】")
+        print("【🟢 今日直接满足 可买入(6年内最低 / 5%连跌≥5天 / <10%·10日跌≥6天)】")
         if rep["buy_now"]:
             for x in rep["buy_now"]:
-                print(f"  {x['code']} {x['name']:<8} 现价{x['current_price']:>6} ({x['pct_chg']:+.2f}%) | 排位{x['rank_pct']:>4.1f}% | 买{x['shares_1w']}股(¥{x['est_amt_1w']:.0f}) | 止损={x['stop_atr_price']}/底{x['stop_cat_price']} {x['st_warn']}")
+                ps_b = f"{x['pct_chg']:+.2f}%" if x.get("pct_chg") is not None else "--"
+                print(f"  {x['code']} {x['name']:<8} 现价{x['current_price']:>6} ({ps_b}) | 排位{x['rank_pct']:>4.1f}% | {x.get('hit_badge','可买')} | 买{x['shares_1w']}股(¥{x['est_amt_1w']:.0f}) | 止损={x['stop_atr_price']}/底{x['stop_cat_price']} {x['st_warn']}")
         else:
-            print("  (今日暂无同时满足 排位<10% 且 跌≥5% 的可买标的)")
-        print("【🟡 <10%低位候补雷达(已算好 -5% 买入触发价与止损底线)】")
+            print("  (今日暂无满足 三大严格低吸条件 的可买标的)")
+        print("【🟡 <10%低位候补雷达(待创6年低 / 连跌满5天 / 10日跌满6天)】")
         for x in rep["watch_lt10"]:
             ps = f"{x['pct_chg']:+.2f}%" if x["pct_chg"] is not None else "--"
-            print(f"  {x['code']} {x['name']:<8} 现价{x['current_price']:>6} ({ps:>7}) | 排位{x['rank_pct']:>4.1f}% | -5%触发价={x['trigger_5pct_price']} (差{x['gap_to_drop5_pct']:+.2f}%) | 买{x['shares_at_trig']}股 止{x['stop_atr_at_trig']}/底{x['stop_cat_at_trig']}")
+            trig_s = x.get("trigger_6y_min_price") or x["trigger_5pct_price"]
+            print(f"  {x['code']} {x['name']:<8} 现价{x['current_price']:>6} ({ps:>7}) | 排位{x['rank_pct']:>4.1f}% | 6年低={trig_s} (差{x.get('dist_to_min6y_pct',0):+.2f}%·连跌{x.get('down_streak',0)}/5·10日跌{x.get('down_days_10',0)}/6) | 买{x['shares_at_trig']}股")
         mg = rep.get("market_guard") or {}
         if mg.get("price") is not None:
             print(f"【🛡️ 大盘防线】上证 {mg['price']} ({mg['status']}) | 2.5×ATR防线 {mg['trail_stop_level']} (距破位 {mg['dist_to_stop_pct']:+.2f}%) | 建议总仓上限 {mg['vol_target_cap_pct']:.0f}%")
