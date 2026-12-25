@@ -40,25 +40,52 @@ def main(argv=None) -> int:
     q = _quotes(list(dict.fromkeys([c["code"] for c in cands] + holds)))
     today = now.strftime("%Y%m%d")
     cb = risk_guard.circuit_breaker(plan.get("equity", 100000.0), now.date())
-    lines, rows = [f"情绪系数 {plan.get('coef', 0)} ｜ 熔断：{cb['reason']}"], []
+    coef = plan.get("coef", 0)
+    plain_gate = "**❌ 今天不开新仓（管住手）**" if (coef <= 0 or cb["blocked"]) else "**✅ 今天允许小仓试错**"
+    tbl_rows = []
+    rows = []
     for c in cands:
         p = q.get(c["code"])
         if not p or not p[30].startswith(today) or float(p[5] or 0) <= 0:
-            lines.append(f"{c['code']} {c['name']}：数据存疑(无当日竞价)")
+            tbl_rows.append(f"| 候选 | **{c['code']} {c['name']}** | - | - | ⚠️ 没拿到当日竞价，先别买 |")
             continue
         gap = (float(p[5]) / float(p[4]) - 1) * 100
         amt = float(p[37] or 0) * 1e4
         tag = classify(gap, amt, c["amt_yi"] * 1e8, c["zbc"])
         size = risk_guard.position_size(plan.get("equity", 100000.0), float(p[4]) * 1.05,
-                                        c["code"], 0 if cb["blocked"] else plan.get("coef", 0))
-        lines.append(f"{c['code']} {c['name']}：高开{gap:+.2f}% 竞价额{amt/1e4:.0f}万 → {tag}"
-                     f" ｜ 上限{size['shares']}股（{size['note']}）")
+                                        c["code"], 0 if cb["blocked"] else coef)
+        plain_act = (
+            f"**小仓可看**（最多 {size['shares']} 股）"
+            if ("可观察" in tag and size["shares"] > 0)
+            else f"**❌ 不买**（{tag}）"
+        )
+        tbl_rows.append(f"| 候选 | **{c['code']} {c['name']}** | {gap:+.2f}% | {amt/1e4:.0f}万 | {plain_act} |")
         rows.append([today, c["code"], round(gap, 2), round(amt), c["amt_yi"], c["zbc"], tag])
     for code in holds:
         p = q.get(code)
         if p and p[30].startswith(today) and float(p[5] or 0) > 0:
             gap = (float(p[5]) / float(p[4]) - 1) * 100
-            lines.append(f"[持仓] {code} {p[1]}：竞价{gap:+.2f}%" + ("（弱于-3%，按止损预案处理）" if gap <= -3 else ""))
+            amt = float(p[37] or 0) * 1e4
+            if gap <= -3:
+                act = "**🛑 赶紧准备卖**（开盘太弱 ≤-3%，别扛！）"
+            elif gap >= 3:
+                act = "**💰 准备先卖一半**（冲高别贪，盯黄线！）"
+            else:
+                act = "**👀 盯分时黄线**（破黄线就卖，站稳拿一下）"
+            tbl_rows.append(f"| 持仓 | **{code} {p[1]}** | {gap:+.2f}% | {amt/1e4:.0f}万 | {act} |")
+    lines = [
+        f"## ⏱ 09:26 早盘竞价大白话指令（{now:%Y-%m-%d}）",
+        "| 项目 | 大白话结论 |",
+        "|---|---|",
+        f"| **新买票** | {plain_gate}（情绪系数 {coef}，熔断：{cb['reason']}） |",
+        "| **操作总表** | 下表直接告诉你每只该 **买 / 不买 / 卖** |",
+        "",
+        "| 类型 | 股票 | 开盘涨跌 | 竞价金额 | 大白话操作建议 |",
+        "|---|---|---:|---:|---|",
+        *(tbl_rows or ["| - | 暂无候选或持仓 | - | - | 安心观望 |"]),
+        "",
+        "> 提示：规则仅供纪律辅助，不构成投资建议。",
+    ]
     body = "\n".join(lines)
     print(body)
     if rows:

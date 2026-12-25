@@ -323,20 +323,37 @@ def build_report(today: dt.date | None = None, evening: bool = False) -> Tuple[s
     tier_str = " / ".join(f"{k}板:{board_counts[k]}" for k in sorted(board_counts.keys(), reverse=True)) or "无"
 
     header_tag = "晚间盘后复盘 · 明日重点观察 Top 3" if evening else "安全版"
+    can_buy_plain = (
+        "**❌ 别买（管住手）** — 今天市场太冷/数据存疑，先空仓看戏！"
+        if ("冰点" in regime or "存疑" in regime)
+        else (
+            "**⚠️ 别追了（有赚先卖）** — 今天涨得太猛，明天容易跳水！"
+            if "高潮" in regime
+            else "**✅ 可以小仓买一点** — 最多只拿总资金的 10%~20% 试错！"
+        )
+    )
+    sell_plain = "早盘 9:30–10:00 冲高离黄线远了**先卖一半**；跌破黄线两三分钟站不回来**全卖**；亏到 -4%~-5% **立刻止损别扛**！"
+
     lines = [
         f"## {mode_label}（{header_tag} · {pretty_date} {now_hm}）",
-        f"> **情绪温度**：{regime} ｜ **建议**：{advice}",
+        "| 项目 | 大白话结论 |",
+        "|---|---|",
+        f"| **今天能不能买** | {can_buy_plain} |",
+        f"| **手里有票怎么卖** | {sell_plain} |",
+        f"| **市场天气** | {regime}（涨停 {zt_tc} / 跌停 {dt_tc if dt_real is not None else '存疑'} / 炸板 {zb_tc}，炸板率 {zb_rate:.1f}%） |",
         "",
-        "### 🎯 明日重点观察 3 只核心候选（客观量化评分，非内幕荐股）",
+        "### 🎯 明日重点观察 3 只核心股（表格速览）",
     ]
     if top3:
+        lines.append("| 排名 | 股票 | 今天状态 | 明天买不买 | 超过多少钱别追 | 跌破多少钱赶紧卖 |")
+        lines.append("|---:|---|---|---|---:|---:|")
+        buy_word = "先别买（只看）" if ("冰点" in regime or "存疑" in regime or "高潮" in regime) else "小仓观察"
         for i, r in enumerate(top3, 1):
             stop_px = r["price"] * 0.955
             high_open_cap = r["price"] * 1.05
             lines.append(
-                f"{i}. **`{r['code']} {r['name']}`**（{r['lbc']}板 · {r['hy']}〔板块{r['sec_cnt']}只涨停〕 · 评分 `{r['score']}`）\n"
-                f"   - 收盘 `{r['price']:.2f}` ｜ 成交额 `{r['amt_yi']:.2f}亿` ｜ 换手 `{r['hs']:.1f}%` ｜ 炸板 `{r['zbc']}` 次\n"
-                f"   - **纪律参考**：开盘超过 `{high_open_cap:.2f}`（+5%）不追；若小仓试错，跌破 **`{stop_px:.2f}`（约 -4.5%）** 果断止损，不补仓。"
+                f"| {i} | **{r['code']} {r['name']}** | {r['lbc']}板 · {r['hy']}({r['sec_cnt']}只) · {r['amt_yi']:.1f}亿 / 换手{r['hs']:.1f}% | "
+                f"{buy_word} | **{high_open_cap:.2f}** (+5%) | **{stop_px:.2f}** (-4.5%) |"
             )
     else:
         lines.append("- 今日暂无符合条件的干净涨停标的。")

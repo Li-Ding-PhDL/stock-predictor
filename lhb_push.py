@@ -93,28 +93,47 @@ def build(day: dt.date) -> tuple:
     why = ("当日情绪分未生成" if not fresh else cb["reason"] if cb["blocked"]
            else "情绪门禁不通过" if coef <= 0 else "")
 
-    ready, watch = [], []
+    ready_rows, watch_rows = [], []
     for c in picks:
         size = risk_guard.position_size(equity, c["price"] * 1.05, c["code"], 0 if why else coef)
-        head = (f"{c['code']} {c['name']}（{c['lbc']}板）收盘{c['price']:.2f}，榜单净买{c['net_wan']:.0f}万"
-                f"（占成交{c['ratio']:.1f}%）{'，含机构席位' if c['inst'] else ''}")
+        inst_tag = "是" if c["inst"] else "否"
         if size["shares"] > 0:
-            ready.append(f"{head}\n   最高买价 {c['price'] * 1.05:.2f}，最多 {size['shares']} 股；"
-                         f"止损=成交价×0.955；09:26 竞价不合格则取消")
+            ready_rows.append(
+                f"| **{c['code']} {c['name']}** | {c['lbc']}板 | {c['price']:.2f} | {c['net_wan']:.0f}万 ({c['ratio']:.1f}%) | "
+                f"{inst_tag} | **等明早竞价确认买** | 最高 {c['price']*1.05:.2f} / 最多 {size['shares']} 股 / 跌破 {c['price']*0.955:.2f} 卖 |"
+            )
         else:
-            watch.append(f"{head}\n   不买原因：{why or size['note']}")
-    body = [f"上榜记录 {len(lhb)} 条，已存档。",
-            "", "【次日可准备买入（须竞价确认）】", *(ready or [f"无。{why}".strip()]),
-            "", "【仅观察，不买】", *(watch or ["无"]),
-            "", "筛选规则未经回测，不构成投资建议。"]
+            watch_rows.append(
+                f"| **{c['code']} {c['name']}** | {c['lbc']}板 | {c['price']:.2f} | {c['net_wan']:.0f}万 ({c['ratio']:.1f}%) | "
+                f"{inst_tag} | **❌ 不买** | {why or size['note']} |"
+            )
+    summary_plain = (
+        f"**✅ 明天有 {len(ready_rows)} 只可以盯竞价买**"
+        if ready_rows
+        else f"**❌ 明天 1 只都别买**（原因：{why or '没有符合条件的票'}）"
+    )
+    body = [
+        f"## 🐲 龙虎榜大白话总结（{d10}）",
+        "| 项目 | 大白话结论 |",
+        "|---|---|",
+        f"| **明天能不能买** | {summary_plain} |",
+        f"| **数据存档** | 今日共抓到 {len(lhb)} 条上榜记录，已自动存档 |",
+        "",
+        "### 次日龙虎榜观察表",
+        "| 股票 | 连板 | 收盘价 | 净买额(占比) | 机构 | 买不买 | 原因 / 买卖价位 |",
+        "|---|---:|---:|---:|---|---|---|",
+        *(ready_rows + watch_rows if (ready_rows or watch_rows) else ["| 暂无符合条件股票 | - | - | - | - | ❌ 不买 | - |"]),
+        "",
+        "> 筛选规则未经回测，仅作纪律参考，不构成投资建议。",
+    ]
 
-    if fresh and ready:          # 写回计划，供 09:26 竞价过滤
+    if fresh and ready_rows:          # 写回计划，供 09:26 竞价过滤
         have = {c["code"] for c in plan.get("candidates", [])}
         plan.setdefault("candidates", []).extend(
             {k: c[k] for k in ("code", "name", "amt_yi", "zbc", "price")} for c in picks if c["code"] not in have)
         with open(PLAN, "w", encoding="utf-8") as f:
             json.dump(plan, f, ensure_ascii=False, indent=2)
-    return f"🐲 龙虎榜 {d10}：可准备 {len(ready)} 只", "\n".join(body)
+    return f"🐲 龙虎榜 {d10}：可准备 {len(ready_rows)} 只", "\n".join(body)
 
 def main(argv=None) -> int:
     dry = "--dry-run" in (argv if argv is not None else sys.argv[1:])
