@@ -1,0 +1,9 @@
+{
+  "codes": ["002642", "002368"],
+  "morning_spike_pct": 3.5,
+  "above_vwap_pct": 1.5,
+  "break_vwap_pct": 0.5,
+  "big_move_pct": 5.0,
+  "only_primary_qq": true,
+  "note": "2026-12-25 实盘持仓：荣联科技(002642, 1100股, 成本12.725)、太极股份(002368, 500股, 成本19.430)"
+}

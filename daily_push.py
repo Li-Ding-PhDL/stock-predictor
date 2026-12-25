@@ -38,6 +38,10 @@ COMMANDS = [
         "--freq-md", "reports/6年股价频率表_最新.md",
         "--push", "auto",
     ],
+    [
+        sys.executable, "dragon_push.py",
+        "--push", "auto",
+    ],
 ]
 
 # Avoid console windows when launched via pythonw.exe on Windows
@@ -92,7 +96,7 @@ def main(argv=None):
             res = subprocess.run(cmd, cwd=BASE, capture_output=True, text=True, encoding="utf-8", errors="replace", creationflags=CF)
             logf.write(f"--- step {idx} exit={res.returncode} ---\n")
             for ln in (res.stdout or "").splitlines():
-                if any(k in ln for k in ("推送结果", "已写入", "每日专属买点清单", "股价历史排位指针", "频率分布表")):
+                if any(k in ln for k in ("推送结果", "已写入", "每日专属买点清单", "股价历史排位指针", "频率分布表", "龙头战法观察")):
                     logf.write(ln + "\n")
             if res.stderr:
                 logf.write("[stderr] " + res.stderr[-400:] + "\n")

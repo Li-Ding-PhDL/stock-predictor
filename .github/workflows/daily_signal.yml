@@ -147,6 +147,15 @@ jobs:
             fi
           fi
 
+          if [ "$RUN_MODE" = "all" ] || [ "$RUN_MODE" = "price_pos" ]; then
+            echo ">>> [1d] 运行龙头战法观察（安全版：情绪周期+1~2板活跃+低位放量）..."
+            python dragon_push.py ${PUSH:+--push "$PUSH"} || true
+            if [ -f reports/龙头战法观察_最新.md ]; then
+              cat reports/龙头战法观察_最新.md >> "$GITHUB_STEP_SUMMARY"
+              echo "" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          fi
+
           if [ "$RUN_MODE" = "all" ] || [ "$RUN_MODE" = "dip" ]; then
             echo ">>> [2] 运行避雷扫描与估值温度（写入摘要，不额外重复发邮件）..."
             {
@@ -174,7 +183,7 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          for f in reports/6年股价频率表_最新.md reports/每日可买清单_最新.md; do
+          for f in reports/6年股价频率表_最新.md reports/每日可买清单_最新.md reports/龙头战法观察_最新.md; do
             [ -f "$f" ] && git add "$f"
           done
           git diff --cached --quiet || (git commit -m "chore: daily 6y freq & buyable watchlist [skip ci]" && git push)
