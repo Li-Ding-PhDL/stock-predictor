@@ -21,6 +21,8 @@ import sys
 import urllib.request
 from typing import Dict, List
 
+import yellow_confirm
+
 BASE = os.path.dirname(os.path.abspath(__file__))
 CFG_PATH = os.path.join(BASE, "watch_config.json")
 STATE_DIR = os.path.join(BASE, "state")
@@ -178,16 +180,24 @@ def main(argv=None) -> int:
                     f"   建议：若封不住板或开始滞涨，可先抛一半锁利！"
                 )
 
-        # 2) 冲高后有效跌破黄线（防守清仓）
-        k2 = f"{code}:break_vwap"
-        if high_vs_vwap >= 1.0 and dev_vwap <= -break_vwap_pct and ("09:35" <= hm <= "14:55"):
-            if k2 not in state:
-                state[k2] = ts_str
-                alerts.append(
-                    f"🔻 [跌破分时黄线] {label}\n"
-                    f"   现价 {q['price']:.2f}（{q['pct']:+.2f}%），已低于黄线 {q['vwap']:.3f}（{dev_vwap:+.2f}%），今日最高 {q['high']:.2f}\n"
-                    f"   建议：反抽两三分钟站不回黄线，注意清掉剩下一半防守！"
-                )
+        # 2) 跌破黄线：时间确认 + 反抽不过（逻辑见 yellow_confirm.py）
+        sig = yellow_confirm.update(state.setdefault(f"{code}:vw", {}), hm, q["price"], q["vwap"], break_vwap_pct)
+        if sig:
+            head = "🟠 [破黄线·预警]" if sig == "warn" else "🔻 [破黄线·确认]"
+            advice = "先别急，观察能否站回。" if sig == "warn" else "反抽不过或持续不回，按纪律清掉可卖部分（注意 T+1）。"
+            alerts.append(
+                f"{head} {label}（{yellow_confirm.phase(hm)}）\n"
+                f"   现价 {q['price']:.2f}（{q['pct']:+.2f}%），黄线 {q['vwap']:.3f}（{dev_vwap:+.2f}%）\n"
+                f"   建议：{advice}"
+            )
+
+        # 2b) 成本硬止损（watch_config.json 的 costs 字段）
+        cost = float(cfg.get("costs", {}).get(code, 0))
+        k5 = f"{code}:hard_stop"
+        if yellow_confirm.hard_stop(q["price"], cost) and k5 not in state:
+            state[k5] = ts_str
+            alerts.append(f"🛑 [触及硬止损] {label} 现价 {q['price']:.2f}，成本 {cost:.3f}（{(q['price'] / cost - 1) * 100:+.2f}%）")
+
 
         # 3) 大波动预警（涨/跌 >= 5%）
         k3 = f"{code}:big_up"
@@ -220,11 +230,11 @@ def main(argv=None) -> int:
             only_first = bool(cfg.get("only_primary_qq", True))
             res = qq_mailer.send_push(title, body, only_first=only_first)
             print("推送结果:", res)
-        _save_state(day_str, state)
     elif args.force:
         print(f"[{ts_str}] 已抓取 {len(quotes)} 只并写入快照，暂无新告警触发。")
         for q in quotes.values():
             print(f"  {q['code']} {q['name']}: 现价 {q['price']:.2f} ({q['pct']:+.2f}%) | 黄线 {q['vwap']:.3f} | 成交 {q['amt_yi']:.2f}亿")
+    _save_state(day_str, state)  # 确认状态须每分钟落盘
     return 0
 
 

@@ -148,11 +148,17 @@ jobs:
           fi
 
           if [ "$RUN_MODE" = "all" ] || [ "$RUN_MODE" = "price_pos" ]; then
-            echo ">>> [1d] 运行龙头战法观察（安全版：情绪周期+1~2板活跃+低位放量）..."
+            echo ">>> [1d] 运行龙头战法观察 v1.2（情绪综合分+1~2板活跃+低位放量）..."
             python dragon_push.py ${PUSH:+--push "$PUSH"} || true
             if [ -f reports/龙头战法观察_最新.md ]; then
               cat reports/龙头战法观察_最新.md >> "$GITHUB_STEP_SUMMARY"
               echo "" >> "$GITHUB_STEP_SUMMARY"
+            fi
+            echo ">>> [1e] 运行龙虎榜晚间筛选（若处于收盘后）..."
+            BJT_HM=$(TZ='Asia/Shanghai' date +%H%M)
+            if (( 10#$BJT_HM >= 1800 )); then
+              python dragon_push.py --evening ${PUSH:+--push "$PUSH"} || true
+              python lhb_push.py || true
             fi
           fi
 

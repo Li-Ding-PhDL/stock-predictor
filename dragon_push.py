@@ -26,6 +26,9 @@ from typing import Dict, List, Tuple
 
 import requests
 
+import dragon_ext
+import sentiment_plus
+
 BASE = os.path.dirname(os.path.abspath(__file__))
 REPORTS_DIR = os.path.join(BASE, "reports")
 RANK_MD = os.path.join(REPORTS_DIR, "2019_2026排位指针_最新.md")
@@ -247,11 +250,15 @@ def build_report(today: dt.date | None = None, evening: bool = False) -> Tuple[s
         if hy:
             sector_counts[hy] += 1
 
+    dt_real, dt_src = sentiment_plus.guard_dt(dt_tc)
+    dt_tc = dt_real if dt_real is not None else 0
     regime, advice, zb_rate = _judge_sentiment(zt_tc, dt_tc, zb_tc, max_lbc)
+    if dt_real is None:
+        regime, advice = "⚪ 数据存疑", dt_src + "，不开新仓。"
     pretty_date = f"{trade_date[:4]}-{trade_date[4:6]}-{trade_date[6:8]}"
     now_hm = dt.datetime.now().strftime("%H:%M")
     mode_label = "🌙 盘后复盘·明日Top3" if evening else "🐉 龙头战法观察"
-    title = f"{mode_label} [{pretty_date} {now_hm}] {regime} (涨停{zt_tc}/跌停{dt_tc})"
+    title = f"{mode_label} [{pretty_date} {now_hm}] {regime} (涨停{zt_tc}/跌停{dt_tc if dt_real is not None else '存疑'})"
 
     # 栏目 A：1~2 板活跃启动候选（成交额 >= 2 亿、换手 3%~25%）
     low_boards = []
@@ -290,6 +297,7 @@ def build_report(today: dt.date | None = None, evening: bool = False) -> Tuple[s
     low_boards.sort(key=lambda r: (r["sec_cnt"], r["lbc"], r["amt_yi"]), reverse=True)
     high_boards.sort(key=lambda r: (r["lbc"], r["amt_yi"]), reverse=True)
     top3 = _pick_top3(low_boards, clean_all_low)
+    extra = dragon_ext.enrich(_em_pool, trade_date, zt_pool, zt_tc, dt_real, zb_tc, zb_rate, max_lbc, top3, evening)
 
     # 栏目 C：自身低位池（历史排位 <=15%）今日放量异动活跃股
     low_watch = _load_low_zone_watchlist(max_pct=15.0)
@@ -336,7 +344,7 @@ def build_report(today: dt.date | None = None, evening: bool = False) -> Tuple[s
     lines += [
         "",
         "### 一、今日短线情绪仪表盘",
-        f"- **涨停**：`{zt_tc}` 只 ｜ **跌停**：`{dt_tc}` 只 ｜ **炸板**：`{zb_tc}` 只（炸板率 **`{zb_rate:.1f}%`**）",
+        f"- **涨停**：`{zt_tc}` 只 ｜ **跌停**：`{dt_tc if dt_real is not None else '存疑'}` 只 ｜ **炸板**：`{zb_tc}` 只（炸板率 **`{zb_rate:.1f}%`**）",
         f"- **最高连板**：`{max_lbc}` 板 ｜ **梯队**：{tier_str}",
         f"- **主线共振板块**：{top_sectors}",
         "",
@@ -391,6 +399,7 @@ def build_report(today: dt.date | None = None, evening: bool = False) -> Tuple[s
         "3. **快止损**：买入后次日不及预期，或跌破 **`-4%~-5%`** 果断认错离场，**严禁越跌越补仓**；",
         "4. **风险提示**：本推送全部来自公开行情数据自动筛选，仅作研究观察，**不构成投资建议、盈亏自负**。",
     ]
+    lines[2:2] = extra
     return title, "\n".join(lines) + "\n"
 
 

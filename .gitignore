@@ -71,6 +71,10 @@ out_ci_test.json
 .push_config.json
 .push_secret
 .env
+watch_config.json
+*.key
+state/
+data/
 
 logs/
 

@@ -426,6 +426,16 @@ docker build -t stock-predictor . && docker run --rm stock-predictor --cli --syn
 - 做成对外产品前请咨询证券合规律师；无「证券投资咨询」牌照对外荐股/收费在中国属违法。
 - 如需商业授权，请通过 GitHub 联系作者获得书面许可。
 
+## 🐉 安全版龙头战法模块（v1.2）
+新增独立的轻量级短线情绪与风控推送体系（详见 [reports/龙头战法_v1.2_说明.md](reports/龙头战法_v1.2_说明.md)）：
+- `dragon_push.py` / `dragon_ext.py`：情绪周期门禁、1~2 板活跃启动池、≥3 板风向标、自选低位池（≤15%）放量启动、晚间 `--evening` Top 3 客观量化评分；
+- `sentiment_plus.py`：0~100 情绪综合分与仓位系数映射（含新浪跌停兜底与「数据存疑」不开新仓）；
+- `auction_filter.py`：`09:26` 集合竞价过滤（弱转强 / 核按钮 / 高开 >5% 不追）；
+- `lhb_push.py`：`20:40` 龙虎榜筛选与全量存档；
+- `yellow_confirm.py` / `yellow_line_monitor.py`：分时黄线（VWAP）时间确认（防单点毛刺假跌破）与硬止损提醒；
+- `risk_guard.py`：100 股一手动态仓位、凯利缩放上限与连亏熔断；
+- 配置请参考 `watch_config.example.json`（个人 `watch_config.json`、`.push_config.json`、`*.key`、`data/`、`state/` 均已忽略不入库）。
+
 ## 👨‍💻 作者
 - GitHub [@Li-Ding-PhDL](https://github.com/Li-Ding-PhDL)
 
