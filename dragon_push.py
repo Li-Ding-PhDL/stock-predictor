@@ -416,7 +416,7 @@ def build_report(today: dt.date | None = None, evening: bool = False) -> Tuple[s
         "3. **快止损**：买入后次日不及预期，或跌破 **`-4%~-5%`** 果断认错离场，**严禁越跌越补仓**；",
         "4. **风险提示**：本推送全部来自公开行情数据自动筛选，仅作研究观察，**不构成投资建议、盈亏自负**。",
     ]
-    lines[2:2] = extra
+    lines[1:1] = extra
     return title, "\n".join(lines) + "\n"
 
 
