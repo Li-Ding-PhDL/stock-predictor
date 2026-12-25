@@ -345,15 +345,21 @@ def build_report(today: dt.date | None = None, evening: bool = False) -> Tuple[s
         "### 🎯 明日重点观察 3 只核心股（表格速览）",
     ]
     if top3:
-        lines.append("| 排名 | 股票 | 今天状态 | 明天买不买 | 超过多少钱别追 | 跌破多少钱赶紧卖 |")
-        lines.append("|---:|---|---|---|---:|---:|")
+        try:
+            import ml_risk_scorer
+            ml_map = ml_risk_scorer.load_scores()
+        except Exception:
+            ml_map = {}
+        lines.append("| 排名 | 股票 | 今天状态 | 明天买不买 | 超过多少钱别追 | 跌破多少钱赶紧卖 | ML排雷灯 |")
+        lines.append("|---:|---|---|---|---:|---:|---|")
         buy_word = "先别买（只看）" if ("冰点" in regime or "存疑" in regime or "高潮" in regime) else "小仓观察"
         for i, r in enumerate(top3, 1):
             stop_px = r["price"] * 0.955
             high_open_cap = r["price"] * 1.05
+            ml_light = (ml_map.get(r["code"]) or {}).get("light") or "⚪ 待云端打分"
             lines.append(
                 f"| {i} | **{r['code']} {r['name']}** | {r['lbc']}板 · {r['hy']}({r['sec_cnt']}只) · {r['amt_yi']:.1f}亿 / 换手{r['hs']:.1f}% | "
-                f"{buy_word} | **{high_open_cap:.2f}** (+5%) | **{stop_px:.2f}** (-4.5%) |"
+                f"{buy_word} | **{high_open_cap:.2f}** (+5%) | **{stop_px:.2f}** (-4.5%) | {ml_light} |"
             )
     else:
         lines.append("- 今日暂无符合条件的干净涨停标的。")

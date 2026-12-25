@@ -1,0 +1,33 @@
+name: 云端 ML 排雷打分（毕业后仍自动运行）
+
+# 每个工作日北京时间 19:45 自动在 GitHub 云端运行轻量时间序列逻辑回归排雷器，
+# 产出 state/ml_scores.json（无任何个人信息、无券商凭证、不依赖个人电脑）。
+# 仅作风险预警与排雷参考，不构成投资建议。
+
+on:
+  schedule:
+    - cron: "45 11 * * 1-5"   # UTC 11:45 = 北京 19:45（工作日盘后、晚间 20:30 复盘前）
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  ml-score:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+      - name: 安装轻量依赖
+        run: pip install requests scikit-learn
+      - name: 运行 ML 排雷打分
+        run: python ml_risk_scorer.py
+      - name: 上传打分结果产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: ml-scores-latest
+          path: state/ml_scores.json
+          if-no-files-found: ignore
