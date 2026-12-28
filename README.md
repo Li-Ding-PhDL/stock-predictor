@@ -427,14 +427,29 @@ docker build -t stock-predictor . && docker run --rm stock-predictor --cli --syn
 - 如需商业授权，请通过 GitHub 联系作者获得书面许可。
 
 ## 🐉 安全版龙头战法模块（v1.2）
-新增独立的轻量级短线情绪与风控推送体系（详见 [reports/龙头战法_v1.2_说明.md](reports/龙头战法_v1.2_说明.md)）：
-- `dragon_push.py` / `dragon_ext.py`：情绪周期门禁、1~2 板活跃启动池、≥3 板风向标、自选低位池（≤15%）放量启动、晚间 `--evening` Top 3 客观量化评分；
+新增独立的轻量级短线情绪、ML 排雷、盘后验证与风控推送体系（完整 CLI 与定时表见 **[reports/龙头战法_v1.2_说明.md](reports/龙头战法_v1.2_说明.md)**）：
+- `dragon_push.py` / `dragon_ext.py`：情绪周期门禁、大白话买卖结论 HTML 表格、1~2 板活跃启动池、≥3 板风向标、自选低位池（≤15%）放量启动、晚间 `--evening` Top 3 客观量化评分；
+- `verify_top3.py`：每个交易日 `15:15` 自动验证上一交易日 Top 3 今天**能否买进**（识别全天一字板 / 高开 >5%）、**是否在分时黄线以下**与扣费模拟盈亏（写入 `data/top3_verify_log.csv`）；
+- `ml_risk_scorer.py`：云端轻量化 ML 排雷灯（未来 3 日大跌概率 `<= -4.5%`），`dragon_push.py` 自动补算缺失项，支持 GitHub Actions 定时运行（`.github/workflows/ml_scores.yml`）；
 - `sentiment_plus.py`：0~100 情绪综合分与仓位系数映射（含新浪跌停兜底与「数据存疑」不开新仓）；
 - `auction_filter.py`：`09:26` 集合竞价过滤（弱转强 / 核按钮 / 高开 >5% 不追）；
 - `lhb_push.py`：`20:40` 龙虎榜筛选与全量存档；
 - `yellow_confirm.py` / `yellow_line_monitor.py`：分时黄线（VWAP）时间确认（防单点毛刺假跌破）与硬止损提醒；
 - `risk_guard.py`：100 股一手动态仓位、凯利缩放上限与连亏熔断；
-- 配置请参考 `watch_config.example.json`（个人 `watch_config.json`、`.push_config.json`、`*.key`、`data/`、`state/` 均已忽略不入库）。
+- `qq_mailer.py`：自动将 Markdown 渲染为手机端整齐的 HTML 表格邮件（`multipart/alternative`）。
+
+### 常用 CLI 速查
+```bash
+python risk_guard.py                           # 初始化交易日志表头并查看熔断状态
+python dragon_push.py --dry-run                # 盘中干跑查看情绪表与 Top 3
+python dragon_push.py --evening --push auto    # 晚间复盘 Top 3 并推送 HTML 表格
+python verify_top3.py --dry-run                # 验证昨日 Top 3 可成交性与黄线买点
+python ml_risk_scorer.py 002212 603906         # 对指定股票运行 ML 排雷打分
+python auction_filter.py --dry-run             # 测试 09:26 集合竞价过滤
+python lhb_push.py --dry-run                   # 测试 20:40 龙虎榜筛选
+python yellow_line_monitor.py --force --dry-run # 测试持仓分时黄线与硬止损告警
+```
+> 配置请参考 `watch_config.example.json`（个人 `watch_config.json`、`.push_config.json`、`*.key`、`data/`、`state/` 均已忽略不入库）。
 
 ## 👨‍💻 作者
 - GitHub [@Li-Ding-PhDL](https://github.com/Li-Ding-PhDL)
