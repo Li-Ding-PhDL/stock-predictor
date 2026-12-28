@@ -318,6 +318,15 @@ def build_report(today: dt.date | None = None, evening: bool = False) -> Tuple[s
     high_boards.sort(key=lambda r: (r["lbc"], r["amt_yi"]), reverse=True)
     top3 = _pick_top3(low_boards, clean_all_low)
     extra = dragon_ext.enrich(_em_pool, trade_date, zt_pool, zt_tc, dt_real, zb_tc, zb_rate, max_lbc, top3, evening)
+    if evening and top3:
+        try:
+            import json as _json
+            _hdir = os.path.join(BASE, "state", "top3_history")
+            os.makedirs(_hdir, exist_ok=True)
+            with open(os.path.join(_hdir, f"{trade_date}.json"), "w", encoding="utf-8") as _hf:
+                _json.dump({"date": trade_date, "regime": regime, "picks": top3}, _hf, ensure_ascii=False, indent=2)
+        except Exception:
+            pass
 
     # 栏目 C：自身低位池（历史排位 <=15%）今日放量异动活跃股
     low_watch = _load_low_zone_watchlist(max_pct=15.0)
