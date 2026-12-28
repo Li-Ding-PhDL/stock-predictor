@@ -70,15 +70,35 @@ def _em_pool(endpoint: str, date_str: str, sort: str = "lbc:desc", page_size: in
 
 
 def _latest_pool_date(today: dt.date | None = None) -> Tuple[str, int, List[dict]]:
-    """从今日往前最多回溯 10 个自然日，找到最近有涨停池数据的交易日。"""
+    """从今日往前最多回溯 10 个自然日，找到最近有涨停池数据的交易日。
+    防回退保护：若 state/plan.json 已记录更近的交易日，偶发超时时禁止静默退回更老的日期。"""
+    import json, time
     cur = today or dt.date.today()
+    min_known_date = ""
+    plan_path = os.path.join(BASE, "state", "plan.json")
+    if os.path.exists(plan_path):
+        try:
+            with open(plan_path, "r", encoding="utf-8") as f:
+                min_known_date = str(json.load(f).get("date") or "").strip()
+        except Exception:
+            pass
     for delta in range(10):
         d = (cur - dt.timedelta(days=delta)).strftime("%Y%m%d")
+        if min_known_date and d < min_known_date:
+            # 再强重试一次已知最新交易日，避免偶发网络抖动回退到更旧的日期
+            try:
+                tc2, pool2 = _em_pool("getTopicZTPool", min_known_date, sort="lbc:desc", page_size=120, retries=3)
+                if tc2 > 0 or pool2:
+                    return min_known_date, tc2, pool2
+            except Exception:
+                pass
+            return min_known_date, 0, []
         try:
-            tc, pool = _em_pool("getTopicZTPool", d, sort="lbc:desc", page_size=120)
+            tc, pool = _em_pool("getTopicZTPool", d, sort="lbc:desc", page_size=120, retries=3)
             if tc > 0 or pool:
                 return d, tc, pool
         except Exception:
+            time.sleep(0.5)
             continue
     return cur.strftime("%Y%m%d"), 0, []
 
