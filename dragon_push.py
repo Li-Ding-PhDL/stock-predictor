@@ -368,6 +368,11 @@ def build_report(today: dt.date | None = None, evening: bool = False) -> Tuple[s
         try:
             import ml_risk_scorer
             ml_map = ml_risk_scorer.load_scores()
+            missing = [r["code"] for r in top3 if r["code"] not in ml_map]
+            if missing:
+                fresh_scores = ml_risk_scorer.score_codes(missing)
+                ml_map.update(fresh_scores)
+                ml_risk_scorer.save_scores(ml_map)
         except Exception:
             ml_map = {}
         lines.append("| 排名 | 股票 | 今天状态 | 明天买不买 | 超过多少钱别追 | 跌破多少钱赶紧卖 | ML排雷灯 |")
